@@ -1,6 +1,7 @@
 """Tahap 2: LLM menjawab memakai chunk yang sudah disimpan di tahap 1."""
 import json
 import re
+import subprocess
 import time
 
 from . import kontainer, ollama
@@ -63,6 +64,20 @@ def pengaturan(cfg, model):
             "seed": cfg["seed"], "prompt": sidik([SISTEM_RAG, SISTEM_TANPA_RAG])}
 
 
+def _vram_terpakai():
+    """VRAM terpakai menurut nvidia-smi (MB), 0 bila tidak ada GPU NVIDIA.
+
+    `size_vram` dari Ollama tidak dipakai karena bisa salah: pada CPU dengan AMX
+    nilainya terisi walaupun komputernya tidak punya GPU.
+    """
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=30)
+        return sum(int(x) for x in r.stdout.split()) if r.returncode == 0 else 0
+    except (FileNotFoundError, ValueError, subprocess.TimeoutExpired):
+        return 0
+
+
 def jalankan(cfg):
     korpus, pertanyaan = muat(cfg)
     teks = {c["id"]: c["teks"] for c in korpus}
@@ -88,6 +103,7 @@ def jalankan(cfg):
             continue
 
         ollama.lepas_semua()
+        vram_awal = _vram_terpakai()
         t = time.perf_counter()
         # Panggilan pemanasan: waktu memuat model tidak tercampur ke jawaban pertama.
         ollama.chat(model, pesan("Apa ibu kota Indonesia?", None), opsi)
@@ -96,7 +112,9 @@ def jalankan(cfg):
         tulis_json(path_info, {
             "pengaturan": atur, "detik_muat": detik_muat, "ollama": ollama.versi(),
             "digest": aktif["digest"], "kuantisasi": aktif["details"].get("quantization_level"),
-            "ukuran_mb": round(aktif["size"] / 2**20), "vram_mb": round(aktif.get("size_vram", 0) / 2**20),
+            # Ukuran berkas model; `size` dari /api/ps tidak konsisten antar model.
+            "ukuran_mb": round(ollama.model_terpasang()[aktif["name"]]["size"] / 2**20),
+            "vram_mb": max(0, _vram_terpakai() - vram_awal),
         })
         with open(path, "a", encoding="utf-8", newline="\n") as f:
             for i, (kunci, q, chunk) in enumerate(sisa, 1):

@@ -143,6 +143,14 @@ def test_embedding_lanjut_setelah_terputus(cfg, monkeypatch):
     assert len(panggilan) == 13 + 10 + 3
 
 
+def test_kelompok_menyatukan_hasil_identik():
+    tanya = [{"qid": "1"}, {"qid": "2"}]
+    sama = {"1": {"chunk": ["a"]}, "2": {"chunk": ["b"]}}
+    beda = {"1": {"chunk": ["a"]}, "2": {"chunk": ["c"]}}
+    k = ringkas._kelompok(["tanpa_rag", "x", "y", "z"], {"x": sama, "y": dict(sama), "z": beda}, tanya)
+    assert k == {"tanpa_rag": "tanpa_rag", "x": "x=y", "z": "z"}
+
+
 def test_jawab_dan_ringkas(cfg, capsys):
     korpus, tanya = data.muat(cfg)
     for db in ("x", "y"):

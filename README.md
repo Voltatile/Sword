@@ -65,7 +65,7 @@ Setiap tahap juga bisa dijalankan sendiri, dengan urutan `data`, `embed`, `cari`
 | `ringkasan.md` | Semua tabel dalam satu berkas |
 | `pencarian.csv` | Recall terhadap pencarian eksak, hit, MRR, latensi, waktu indeks, RAM |
 | `mutu.csv` | F1 dengan selang 95%, exact match, jawaban termuat, tingkat menolak |
-| `kecepatan.csv` | Detik per jawaban, token per detik, porsi model di GPU, perkiraan jam |
+| `kecepatan.csv` | Detik per jawaban, token per detik, VRAM yang dipakai, perkiraan jam |
 | `uji_statistik.csv` | Uji permutasi berpasangan dengan koreksi Holm |
 | `jawaban.csv` | Setiap jawaban, untuk dibaca dan diperiksa manual |
 
@@ -74,7 +74,7 @@ Setiap tahap juga bisa dijalankan sendiri, dengan urutan `data`, `embed`, `cari`
 - **FAISS berjalan di dalam proses Python**, tanpa jaringan. Latensi dan RAM-nya tidak sebanding langsung dengan database lain. Pakai FAISS sebagai acuan recall.
 - **Parameter HNSW disamakan** (`m`, `ef_construction`, `ef_search`), tetapi pengaturan lain memakai bawaan tiap database.
 - **`hit` cenderung lebih rendah dari kenyataan**, karena chunk lain yang kebetulan memuat jawaban tidak dihitung benar.
-- **Kecepatan LLM bergantung pada porsi model di GPU.** Untuk perbandingan tanpa GPU, isi `cpu_saja: true` dan ganti `nama` di config.
+- **Kecepatan LLM bergantung pada seberapa banyak model muat di GPU.** Kalau `vram_mb` jauh di bawah `ukuran_mb`, sebagian model berjalan di CPU. Untuk perbandingan tanpa GPU, isi `cpu_saja: true` dan ganti `nama` di config.
 - **F1 dan exact match menghukum jawaban panjang.** Kolom `memuat` membantu melihat jawaban yang benar tetapi bertele-tele.
 - **Sebagian label TyDiQA keliru.** Baca `jawaban.csv` sebelum menarik kesimpulan.
 

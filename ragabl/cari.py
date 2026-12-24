@@ -82,6 +82,7 @@ def _uji(kelas, vk, vp, p):
         u["p50_ms"], u["p95_ms"] = (float(x) for x in np.percentile(waktu, [50, 95]))
         u["latensi_per_pertanyaan"] = np.median(waktu, axis=0).round(3).tolist()
         u["ram_mb"] = kontainer.ram_mb(kelas.layanan) if kelas.layanan else u["ram_puncak_mb"]
+        u["ram_puncak_mb"] = max(u["ram_puncak_mb"], u["ram_mb"])
         return u, temuan
     finally:
         db.tutup()

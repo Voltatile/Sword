@@ -76,8 +76,7 @@ def jalankan(cfg):
         per_tanya = len(rag) / len({b["qid"] for b in rag})
         detik = sum(b["detik"] for b in jawab.values()) / len({b["qid"] for b in jawab.values()})
         tabel_laju.append({
-            "model": model, "di_gpu_%": round(100 * info["vram_mb"] / info["ukuran_mb"]),
-            "ukuran_mb": info["ukuran_mb"],
+            "model": model, "ukuran_mb": info["ukuran_mb"], "vram_mb": info["vram_mb"],
             "detik_p50": float(np.median([b["detik"] for b in rag])),
             "detik_p95": float(np.percentile([b["detik"] for b in rag], 95)),
             "token_baca/s": sum(b["token_masuk"] for b in rag) / max(1e-9, sum(b["detik_baca"] for b in rag)),
@@ -94,7 +93,7 @@ def jalankan(cfg):
         _csv(dh / "jawaban.csv", rinci)
         _csv(dh / "mutu.csv", tabel_mutu)
         _csv(dh / "kecepatan.csv", tabel_laju)
-        uji = _uji(skor, kondisi)
+        uji = _uji(skor, _kelompok(kondisi, cari, pertanyaan))
         bagian += ["## Mutu jawaban", _tabel(tabel_mutu), "## Kecepatan LLM", _tabel(tabel_laju)]
         if uji:
             _csv(dh / "uji_statistik.csv", uji)
@@ -106,16 +105,35 @@ def jalankan(cfg):
     print("\n\n".join(bagian))
 
 
-def _uji(skor, kondisi):
-    """Antar model pada kondisi yang sama, dan antar kondisi pada model yang sama."""
-    pasangan = []
-    model = list(dict.fromkeys(m for m, _ in skor))
+def _kelompok(kondisi, cari, pertanyaan):
+    """Gabungkan database yang menemukan chunk persis sama untuk semua pertanyaan.
+
+    Jawabannya pasti identik, jadi mengujinya berkali-kali hanya memperberat koreksi Holm.
+    """
+    grup = {}
     for k in kondisi:
-        pasangan += [((a, k), (b, k)) for a, b in itertools.combinations(model, 2)]
-    for m in model:
-        pasangan += [((m, a), (m, b)) for a, b in itertools.combinations(kondisi, 2)]
-    if not pasangan:
-        return []
-    p = [uji_permutasi(skor[a], skor[b]) for a, b in pasangan]
-    return [{"A": " / ".join(a), "B": " / ".join(b), "selisih_f1": float(np.mean(skor[a]) - np.mean(skor[b])),
-             "p": x, "p_holm": h} for (a, b), x, h in zip(pasangan, p, holm(p))]
+        ciri = None if k == TANPA else tuple(tuple(cari[k][q["qid"]]["chunk"]) for q in pertanyaan)
+        grup.setdefault(ciri, []).append(k)
+    return {anggota[0]: "=".join(anggota) for anggota in grup.values()}
+
+
+def _uji(skor, kelompok):
+    """Antar model pada kondisi yang sama, dan antar kondisi pada model yang sama.
+
+    Keduanya menjawab pertanyaan penelitian berbeda, jadi koreksi Holm dihitung terpisah.
+    """
+    model = list(dict.fromkeys(m for m, _ in skor))
+    keluarga = {
+        "antar model": [((a, k), (b, k)) for k in kelompok for a, b in itertools.combinations(model, 2)],
+        "antar kondisi": [((m, a), (m, b)) for m in model for a, b in itertools.combinations(kelompok, 2)],
+    }
+
+    def nama(x):
+        return f"{x[0]} / {kelompok[x[1]]}"
+    hasil = []
+    for jenis, pasangan in keluarga.items():
+        p = [uji_permutasi(skor[a], skor[b]) for a, b in pasangan]
+        hasil += [{"jenis": jenis, "A": nama(a), "B": nama(b),
+                   "selisih_f1": float(np.mean(skor[a]) - np.mean(skor[b])), "p": x, "p_holm": h}
+                  for (a, b), x, h in zip(pasangan, p, holm(p))]
+    return hasil

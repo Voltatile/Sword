@@ -1,0 +1,36 @@
+# Cek paling cepat: hanya memastikan semua tahap tersambung. Angkanya tidak untuk disimpulkan.
+nama: cek_cepat
+seed: 42
+
+data:
+  jumlah_pertanyaan: 10
+  ukuran_korpus: 1000         # jumlah chunk
+  tydiqa_train: false         # passage TyDiQA train ikut mengisi korpus
+  berkas_miracl: [0]          # bagian korpus MIRACL-id yang diunduh (0-2)
+  maks_kata_per_chunk: 200
+  tumpang_tindih_kata: 40
+
+embedding:
+  model: bge-m3
+  batch: 32
+
+pencarian:
+  database: [faiss, qdrant, pgvector, milvus]
+  top_k: 5
+  hnsw: {m: 16, ef_construction: 200, ef_search: 64}
+  pemanasan: 10               # kueri awal yang tidak dihitung
+  ulangan: 3                  # berapa kali semua pertanyaan diulang untuk latensi
+
+jawaban:
+  model:
+    - qwen3.5:4b
+    - gemma4:e2b
+    - gemma4:e4b
+    - aisingapore/Gemma-SEA-LION-v4.5-E2B-IT:q4_k_m
+  tanpa_rag: true             # kondisi ablasi: LLM menjawab tanpa konteks
+  cpu_saja: false             # true = GPU tidak dipakai sama sekali
+  num_ctx: 4096
+  num_predict: 96
+
+# Dipakai untuk memperkirakan lama eksperimen penuh dari hasil uji coba.
+perkiraan_pertanyaan: 300

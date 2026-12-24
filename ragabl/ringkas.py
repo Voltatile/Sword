@@ -1,0 +1,121 @@
+"""Tahap 3: gabungkan hasil menjadi tabel CSV dan ringkasan.md."""
+import csv
+import io
+import itertools
+import json
+
+import numpy as np
+
+from .data import muat
+from .jawab import kunci_konteks, nama_berkas
+from .metrik import holm, nilai, selang_bootstrap, uji_permutasi
+from .util import Galat, baca_jsonl, tulis_teks
+
+TANPA = "tanpa_rag"
+
+
+def _csv(path, baris):
+    s = io.StringIO()
+    w = csv.DictWriter(s, fieldnames=list(baris[0]), lineterminator="\n")
+    w.writeheader()
+    w.writerows(baris)
+    tulis_teks(path, s.getvalue())
+
+
+def _tabel(baris):
+    kolom = list(baris[0])
+
+    def sel(v):
+        return f"{v:.3f}" if isinstance(v, float) else str(v)
+    return "\n".join(["| " + " | ".join(kolom) + " |", "|" + "---|" * len(kolom)]
+                     + ["| " + " | ".join(sel(b[k]) for k in kolom) + " |" for b in baris])
+
+
+def jalankan(cfg):
+    _, pertanyaan = muat(cfg)
+    dh = cfg["dir_hasil"]
+    db_dipakai = cfg["pencarian"]["database"]
+    cari = {}
+    tabel_db = []
+    for db in db_dipakai:
+        if not (dh / "pencarian" / f"{db}.json").exists():
+            raise Galat(f"Hasil pencarian {db} belum ada.")
+        cari[db] = {b["qid"]: b for b in baca_jsonl(dh / "pencarian" / f"{db}.jsonl")}
+        u = json.loads((dh / "pencarian" / f"{db}.json").read_text(encoding="utf-8"))
+        tabel_db.append({k: u[k] for k in ("database", "recall_eksak", "hit", "mrr", "p50_ms", "p95_ms",
+                                           "detik_isi", "detik_indeks", "ram_mb", "ram_puncak_mb")})
+
+    kondisi = ([TANPA] if cfg["jawaban"]["tanpa_rag"] else []) + db_dipakai
+    rinci, tabel_mutu, tabel_laju, skor = [], [], [], {}
+    for model in cfg["jawaban"]["model"]:
+        path = dh / "jawaban" / f"{nama_berkas(model)}.jsonl"
+        if not path.exists():
+            print(f"[{model}] belum ada jawaban, dilewati")
+            continue
+        jawab = {b["kunci"]: b for b in baca_jsonl(path)}
+        info = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        for k in kondisi:
+            baris = []
+            for q in pertanyaan:
+                chunk = None if k == TANPA else cari[k][q["qid"]]["chunk"]
+                j = jawab.get(kunci_konteks(q["qid"], chunk))
+                if j is None:
+                    raise Galat(f"Jawaban {model} untuk {k} belum lengkap. Lanjutkan tahap jawab.")
+                baris.append({"model": model, "kondisi": k, "qid": q["qid"], "pertanyaan": q["pertanyaan"],
+                              "acuan": " | ".join(q["jawaban"]), "jawaban": j["jawaban"],
+                              "hit": "" if chunk is None else cari[k][q["qid"]]["hit"],
+                              **nilai(j["jawaban"], q["jawaban"]), "detik": j["detik"]})
+            rinci += baris
+            skor[model, k] = [b["f1"] for b in baris]
+            bawah, atas = selang_bootstrap(skor[model, k])
+            tabel_mutu.append({"model": model, "kondisi": k, "f1": float(np.mean(skor[model, k])),
+                               "f1_95%": f"{bawah:.3f}-{atas:.3f}",
+                               **{m: float(np.mean([b[m] for b in baris])) for m in ("em", "memuat", "menolak")}})
+        rag = [b for b in jawab.values() if b["rag"]] or list(jawab.values())
+        # Satu jawaban dipakai bersama oleh semua database yang mengambil chunk sama.
+        per_tanya = len(rag) / len({b["qid"] for b in rag})
+        detik = sum(b["detik"] for b in jawab.values()) / len({b["qid"] for b in jawab.values()})
+        tabel_laju.append({
+            "model": model, "di_gpu_%": round(100 * info["vram_mb"] / info["ukuran_mb"]),
+            "ukuran_mb": info["ukuran_mb"],
+            "detik_p50": float(np.median([b["detik"] for b in rag])),
+            "detik_p95": float(np.percentile([b["detik"] for b in rag], 95)),
+            "token_baca/s": sum(b["token_masuk"] for b in rag) / max(1e-9, sum(b["detik_baca"] for b in rag)),
+            "token_tulis/s": sum(b["token_keluar"] for b in rag) / max(1e-9, sum(b["detik_tulis"] for b in rag)),
+            "konteks_unik/tanya": per_tanya,
+            "terpotong_%": round(100 * np.mean([b["berhenti"] == "length" for b in jawab.values()])),
+            f"jam_{cfg['perkiraan_pertanyaan']}_tanya": detik * cfg["perkiraan_pertanyaan"] / 3600,
+        })
+
+    bagian = [f"# Ringkasan {cfg['nama']}", f"{len(pertanyaan)} pertanyaan, top-{cfg['pencarian']['top_k']}.",
+              "## Pencarian per database", _tabel(tabel_db)]
+    _csv(dh / "pencarian.csv", tabel_db)
+    if tabel_mutu:
+        _csv(dh / "jawaban.csv", rinci)
+        _csv(dh / "mutu.csv", tabel_mutu)
+        _csv(dh / "kecepatan.csv", tabel_laju)
+        uji = _uji(skor, kondisi)
+        bagian += ["## Mutu jawaban", _tabel(tabel_mutu), "## Kecepatan LLM", _tabel(tabel_laju)]
+        if uji:
+            _csv(dh / "uji_statistik.csv", uji)
+            bagian += ["## Uji permutasi berpasangan (F1, koreksi Holm)", _tabel(uji)]
+        if len(pertanyaan) < 100:
+            bagian.append(f"> Dengan {len(pertanyaan)} pertanyaan, angka mutu hanya untuk mengecek "
+                          "bahwa alurnya berjalan, bukan untuk menyimpulkan model mana yang lebih baik.")
+    tulis_teks(dh / "ringkasan.md", "\n\n".join(bagian) + "\n")
+    print("\n\n".join(bagian))
+
+
+def _uji(skor, kondisi):
+    """Antar model pada kondisi yang sama, dan antar kondisi pada model yang sama."""
+    pasangan = []
+    model = list(dict.fromkeys(m for m, _ in skor))
+    for k in kondisi:
+        pasangan += [((a, k), (b, k)) for a, b in itertools.combinations(model, 2)]
+    for m in model:
+        pasangan += [((m, a), (m, b)) for a, b in itertools.combinations(kondisi, 2)]
+    if not pasangan:
+        return []
+    p = [uji_permutasi(skor[a], skor[b]) for a, b in pasangan]
+    return [{"A": " / ".join(a), "B": " / ".join(b), "selisih_f1": float(np.mean(skor[a]) - np.mean(skor[b])),
+             "p": x, "p_holm": h} for (a, b), x, h in zip(pasangan, p, holm(p))]

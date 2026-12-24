@@ -1,0 +1,37 @@
+# Tiap database punya profile sendiri karena hanya satu yang boleh menyala.
+# Data sengaja tidak disimpan di volume: indeks dibangun ulang tiap pengujian
+# supaya waktu dan RAM-nya selalu diukur dari keadaan kosong.
+name: rag-ablasi
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.21.0
+    profiles: [qdrant]
+    ports: ["127.0.0.1:6333:6333", "127.0.0.1:6334:6334"]
+
+  pgvector:
+    image: pgvector/pgvector:1.0.0-pg18
+    profiles: [pgvector]
+    # Pembangunan indeks paralel memakai /dev/shm; bawaan Docker hanya 64 MB.
+    shm_size: 2gb
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: rag
+      POSTGRES_DB: rag
+    command: ["postgres", "-c", "shared_buffers=1GB", "-c", "maintenance_work_mem=2GB"]
+    ports: ["127.0.0.1:5433:5432"]
+
+  milvus:
+    image: milvusdb/milvus:v3.0.8
+    profiles: [milvus]
+    security_opt: ["seccomp:unconfined"]
+    environment:
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+      DEPLOY_MODE: STANDALONE
+    volumes:
+      - ./docker/milvus/embedEtcd.yaml:/milvus/configs/embedEtcd.yaml:ro
+      - ./docker/milvus/user.yaml:/milvus/configs/user.yaml:ro
+    command: ["milvus", "run", "standalone"]
+    ports: ["127.0.0.1:19530:19530", "127.0.0.1:9091:9091"]

@@ -1,0 +1,61 @@
+"""Metrik jawaban dan uji statistik."""
+import re
+import string
+import unicodedata
+from collections import Counter
+
+import numpy as np
+
+TIDAK_TAHU = "TIDAK TAHU"
+
+
+def normal(teks):
+    teks = unicodedata.normalize("NFKC", teks).lower()
+    teks = "".join(" " if c in string.punctuation or unicodedata.category(c).startswith("P") else c for c in teks)
+    return " ".join(teks.split())
+
+
+def f1(prediksi, acuan):
+    p, a = normal(prediksi).split(), normal(acuan).split()
+    sama = sum((Counter(p) & Counter(a)).values())
+    if not sama:
+        return 0.0
+    presisi, recall = sama / len(p), sama / len(a)
+    return 2 * presisi * recall / (presisi + recall)
+
+
+def nilai(prediksi, daftar_acuan):
+    n = normal(prediksi)
+    return {
+        "f1": max(f1(prediksi, a) for a in daftar_acuan),
+        "em": float(any(n == normal(a) for a in daftar_acuan)),
+        # Jawaban acuan muncul utuh di dalam jawaban model (batas kata dijaga).
+        "memuat": float(any(re.search(rf"\b{re.escape(normal(a))}\b", n) for a in daftar_acuan if normal(a))),
+        "menolak": float(normal(TIDAK_TAHU) in n),
+    }
+
+
+def uji_permutasi(a, b, ulangan=10000, seed=0):
+    """Uji permutasi berpasangan dua sisi untuk selisih rata-rata."""
+    d = np.asarray(a, float) - np.asarray(b, float)
+    if not d.any():
+        return 1.0
+    tanda = np.random.default_rng(seed).choice([-1, 1], size=(ulangan, len(d)))
+    acak = np.abs((tanda * d).mean(axis=1))
+    return float((np.sum(acak >= abs(d.mean()) - 1e-12) + 1) / (ulangan + 1))
+
+
+def holm(daftar_p):
+    """Koreksi Holm untuk banyak perbandingan."""
+    urut = np.argsort(daftar_p)
+    hasil, tertinggi = [0.0] * len(daftar_p), 0.0
+    for pangkat, i in enumerate(urut):
+        tertinggi = max(tertinggi, min(1.0, (len(daftar_p) - pangkat) * daftar_p[i]))
+        hasil[i] = tertinggi
+    return hasil
+
+
+def selang_bootstrap(x, ulangan=10000, seed=0):
+    x = np.asarray(x, float)
+    i = np.random.default_rng(seed).integers(0, len(x), (ulangan, len(x)))
+    return tuple(float(v) for v in np.percentile(x[i].mean(axis=1), [2.5, 97.5]))

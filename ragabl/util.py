@@ -26,6 +26,30 @@ def sidik(objek):
     return hashlib.sha256(teks.encode("utf-8")).hexdigest()[:16]
 
 
+def urutan_putaran(n, putaran):
+    """Urutan n hal yang diuji di tiap putaran (rancangan Williams).
+
+    Untuk n genap dan putaran = n, tiap hal mendapat setiap giliran tepat sekali dan
+    tidak pernah didahului hal yang sama dua kali. Jadi laptop yang makin panas tidak
+    merugikan salah satunya.
+    """
+    dasar = [0]
+    for i in range(1, n):
+        dasar.append((i + 1) // 2 if i % 2 else n - i // 2)
+    return [[(x + p) % n for x in dasar] for p in range(putaran)]
+
+
+def baca_ukuran(path, pengaturan):
+    """Hasil pengukuran yang sudah ada, None bila belum. Gagal bila dibuat dengan pengaturan lain."""
+    if not Path(path).exists():
+        return None
+    isi = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isi["pengaturan"] != pengaturan:
+        raise Galat(f"Pengaturan berubah sejak {path} dibuat. "
+                    f"Ganti `nama` di config, atau pindahkan folder {Path(path).parent}.")
+    return isi
+
+
 def baca_jsonl(path):
     with open(path, encoding="utf-8") as f:
         return [json.loads(baris) for baris in f if baris.strip()]

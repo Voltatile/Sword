@@ -1,49 +1,78 @@
-"""Menyalakan, mematikan, dan mengukur RAM kontainer database."""
+"""Mengatur kontainer lewat docker compose. Hanya dipanggil dari Windows, oleh peluncur."""
+import hashlib
+import os
 import re
 import subprocess
 import threading
-import time
 
-from . import basisdata
 from .util import AKAR, Galat
 
-SEMUA_PROFIL = ["--profile", "qdrant", "--profile", "pgvector", "--profile", "milvus"]
+DATABASE = ["qdrant", "pgvector", "milvus"]
+SEMUA_PROFIL = [x for p in [*DATABASE, "program"] for x in ("--profile", p)]
 
 
-def _compose(*arg, periksa=True):
+def tag_program():
+    """Sidik berkas penentu isi image program. Berubah = image dibangun ulang."""
+    h = hashlib.sha256()
+    for nama in ("docker/program/Dockerfile", "requirements.lock.txt"):
+        h.update((AKAR / nama).read_bytes().replace(b"\r\n", b"\n"))
+    return h.hexdigest()[:12]
+
+
+def lingkungan_proses():
+    return {**os.environ, "RAGABL_TAG": tag_program()}
+
+
+def docker(*arg, periksa=True, batas=600):
     try:
-        r = subprocess.run(["docker", "compose", *arg], cwd=AKAR, capture_output=True, text=True, encoding="utf-8")
+        r = subprocess.run(["docker", *arg], cwd=AKAR, env=lingkungan_proses(),
+                           capture_output=True, text=True, encoding="utf-8", timeout=batas)
     except FileNotFoundError:
         raise Galat("Perintah docker tidak ditemukan. Pasang Docker Desktop dulu.")
+    except subprocess.TimeoutExpired:
+        raise Galat(f"Docker tidak menjawab selama {batas} detik. Buka ulang Docker Desktop, lalu ulangi.")
     if periksa and r.returncode:
-        raise Galat("docker compose gagal (Docker Desktop sudah dibuka?):\n" + r.stderr.strip()[-1500:])
+        raise Galat("docker gagal (Docker Desktop sudah dibuka?):\n" + r.stderr.strip()[-1500:])
     return r.stdout
 
 
-def nyalakan(nama, batas=300):
-    matikan_semua()
-    _compose("--profile", nama, "up", "-d", nama)
-    akhir = time.monotonic() + batas
-    while not basisdata.siap(nama):
-        if time.monotonic() > akhir:
-            log = _compose("--profile", nama, "logs", "--tail", "30", nama, periksa=False)
-            raise Galat(f"{nama} tidak siap setelah {batas} detik. Log terakhir:\n{log}")
-        time.sleep(1)
+def compose(*arg, **opsi):
+    return docker("compose", *SEMUA_PROFIL, *arg, **opsi)
 
 
-def matikan_semua():
-    _compose(*SEMUA_PROFIL, "down", "-v")
+def nyalakan(nama):
+    matikan_database()
+    compose("up", "-d", nama)
 
 
-def yang_menyala():
-    return _compose(*SEMUA_PROFIL, "ps", "--services").split()
+def matikan_database():
+    compose("rm", "--stop", "--force", "--volumes", *DATABASE)
+
+
+def bersihkan():
+    """Hapus semua kontainer eksperimen, termasuk sisa dari proses yang terputus."""
+    compose("down", "-v", "--remove-orphans")
+
+
+def log(nama):
+    return compose("logs", "--tail", "30", nama, periksa=False)
+
+
+def siapkan_program():
+    image = f"rag-ablasi-program:{tag_program()}"
+    if not docker("image", "ls", "-q", image).strip():
+        print(f"membangun image {image} (sekali saja)", flush=True)
+        compose("build", "program", batas=None)
+    return image
+
+
+def perintah_program(*arg):
+    return ["docker", "compose", *SEMUA_PROFIL, "run", "--rm", "-T", "program", "python", "-m", "ragabl", *arg]
 
 
 def ram_mb(nama):
-    idk = _compose("--profile", nama, "ps", "-q", nama).strip()
-    r = subprocess.run(["docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", idk],
-                       capture_output=True, text=True)
-    return urai_ram(r.stdout)
+    idk = compose("ps", "-q", nama).strip()
+    return urai_ram(docker("stats", "--no-stream", "--format", "{{.MemUsage}}", idk, periksa=False))
 
 
 def urai_ram(teks):
@@ -55,22 +84,31 @@ def urai_ram(teks):
 
 
 class PemantauRam:
-    """Mencatat RAM tertinggi sebuah kontainer selama blok `with`."""
+    """Mencatat RAM tertinggi sebuah kontainer sejak mulai() sampai selesai()."""
 
     def __init__(self, nama):
-        self.nama, self.puncak = nama, 0.0
+        self.nama, self.puncak, self.galat = nama, 0.0, None
         self._selesai = threading.Event()
         self._utas = threading.Thread(target=self._jalan, daemon=True)
 
     def _jalan(self):
         while not self._selesai.is_set():
-            self.puncak = max(self.puncak, ram_mb(self.nama) or 0)
+            try:
+                self.puncak = max(self.puncak, ram_mb(self.nama) or 0)
+            except Galat as e:
+                self.galat = e
+                return
             self._selesai.wait(0.5)
 
-    def __enter__(self):
+    def mulai(self):
         self._utas.start()
-        return self
 
-    def __exit__(self, *_):
+    def batal(self):
+        self._selesai.set()
+
+    def selesai(self):
         self._selesai.set()
         self._utas.join()
+        if self.galat:
+            raise Galat(f"RAM puncak {self.nama} gagal dicatat: {self.galat}")
+        return self.puncak

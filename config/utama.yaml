@@ -20,6 +20,7 @@ pencarian:
   hnsw: {m: 16, ef_construction: 200, ef_search: 64}
   pemanasan: 10               # kueri awal yang tidak dihitung
   ulangan: 3                  # berapa kali semua pertanyaan diulang untuk latensi
+  putaran: 4                  # database dibangun ulang dari kosong, urutannya berbeda di tiap putaran
 
 jawaban:
   model:
@@ -31,6 +32,16 @@ jawaban:
   cpu_saja: false             # true = GPU tidak dipakai sama sekali
   num_ctx: 4096
   num_predict: 96
+
+# Pengukuran kecepatan LLM, terpisah dari mutu jawaban.
+kecepatan:
+  pertanyaan: 100             # dijawab tiap model di tiap putaran
+  putaran: 4                  # tiap model mendapat setiap giliran tepat sekali
+
+# Pengujian ditunda, lalu dihentikan, bila laptop lebih sibuk dari ini.
+pengaman:
+  ram_bebas_gb: 6.0           # minimal; Gemma E4B sendiri memakai sekitar 5,4
+  vram_terpakai_mb: 1400      # maksimal, oleh aplikasi selain Ollama
 
 # Dipakai untuk memperkirakan lama eksperimen penuh dari hasil uji coba.
 perkiraan_pertanyaan: 300

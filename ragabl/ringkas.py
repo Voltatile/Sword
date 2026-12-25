@@ -8,6 +8,7 @@ import numpy as np
 
 from .data import muat
 from .jawab import kunci_konteks, nama_berkas
+from .laju import token_per_detik
 from .metrik import holm, nilai, selang_bootstrap, uji_permutasi
 from .util import Galat, baca_jsonl, tulis_teks
 
@@ -42,11 +43,11 @@ def jalankan(cfg):
             raise Galat(f"Hasil pencarian {db} belum ada.")
         cari[db] = {b["qid"]: b for b in baca_jsonl(dh / "pencarian" / f"{db}.jsonl")}
         u = json.loads((dh / "pencarian" / f"{db}.json").read_text(encoding="utf-8"))
-        tabel_db.append({k: u[k] for k in ("database", "recall_eksak", "hit", "mrr", "p50_ms", "p95_ms",
-                                           "detik_isi", "detik_indeks", "ram_mb", "ram_puncak_mb")})
+        tabel_db.append({k: u[k] for k in ("database", "recall_eksak", "hit", "mrr", "p50_ms", "p50_min-maks", "p95_ms", "detik_isi",
+                                           "detik_indeks", "indeks_min-maks", "ram_mb", "ram_puncak_mb")})
 
     kondisi = ([TANPA] if cfg["jawaban"]["tanpa_rag"] else []) + db_dipakai
-    rinci, tabel_mutu, tabel_laju, skor = [], [], [], {}
+    rinci, tabel_mutu, tabel_laju, putaran, catatan, skor = [], [], [], [], [], {}
     for model in cfg["jawaban"]["model"]:
         path = dh / "jawaban" / f"{nama_berkas(model)}.jsonl"
         if not path.exists():
@@ -54,13 +55,16 @@ def jalankan(cfg):
             continue
         jawab = {b["kunci"]: b for b in baca_jsonl(path)}
         info = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        dipakai = {}
         for k in kondisi:
             baris = []
             for q in pertanyaan:
                 chunk = None if k == TANPA else cari[k][q["qid"]]["chunk"]
-                j = jawab.get(kunci_konteks(q["qid"], chunk))
+                kunci = kunci_konteks(q["qid"], chunk)
+                j = jawab.get(kunci)
                 if j is None:
                     raise Galat(f"Jawaban {model} untuk {k} belum lengkap. Lanjutkan tahap jawab.")
+                dipakai[kunci] = j
                 baris.append({"model": model, "kondisi": k, "qid": q["qid"], "pertanyaan": q["pertanyaan"],
                               "acuan": " | ".join(q["jawaban"]), "jawaban": j["jawaban"],
                               "hit": "" if chunk is None else cari[k][q["qid"]]["hit"],
@@ -71,20 +75,37 @@ def jalankan(cfg):
             tabel_mutu.append({"model": model, "kondisi": k, "f1": float(np.mean(skor[model, k])),
                                "f1_95%": f"{bawah:.3f}-{atas:.3f}",
                                **{m: float(np.mean([b[m] for b in baris])) for m in ("em", "memuat", "menolak")}})
+        # Berkas bisa berisi jawaban lama, misalnya setelah sebuah database diuji ulang.
+        jawab = dipakai
         rag = [b for b in jawab.values() if b["rag"]] or list(jawab.values())
         # Satu jawaban dipakai bersama oleh semua database yang mengambil chunk sama.
         per_tanya = len(rag) / len({b["qid"] for b in rag})
         detik = sum(b["detik"] for b in jawab.values()) / len({b["qid"] for b in jawab.values()})
-        tabel_laju.append({
-            "model": model, "ukuran_mb": info["ukuran_mb"], "vram_mb": info["vram_mb"],
-            "detik_p50": float(np.median([b["detik"] for b in rag])),
-            "detik_p95": float(np.percentile([b["detik"] for b in rag], 95)),
-            "token_baca/s": sum(b["token_masuk"] for b in rag) / max(1e-9, sum(b["detik_baca"] for b in rag)),
-            "token_tulis/s": sum(b["token_keluar"] for b in rag) / max(1e-9, sum(b["detik_tulis"] for b in rag)),
-            "konteks_unik/tanya": per_tanya,
-            "terpotong_%": round(100 * np.mean([b["berhenti"] == "length" for b in jawab.values()])),
-            f"jam_{cfg['perkiraan_pertanyaan']}_tanya": detik * cfg["perkiraan_pertanyaan"] / 3600,
-        })
+        ukur = _baca_laju(cfg, model)
+        if ukur:
+            putaran += [{"putaran": u["putaran"], "giliran": u["giliran"], "model": model,
+                         "token_baca/s": token_per_detik(u["baris"], "baca"),
+                         "token_tulis/s": token_per_detik(u["baris"], "tulis"),
+                         "lapisan_gpu": " ".join(u["lapisan_gpu"]), "vram_mb": u["vram_mb"], **u["sebelum_dimuat"],
+                         "ram_bebas_akhir_gb": u["ram_bebas_akhir_gb"]} for u in ukur]
+            lapisan = {" ".join(u["lapisan_gpu"]) for u in ukur}
+            if len(lapisan) > 1:
+                catatan.append(f"> Pembagian GPU/CPU {model} berbeda antar putaran ({', '.join(sorted(lapisan))} "
+                               "lapisan di GPU), jadi kecepatannya tidak setara.")
+            semua = [b for u in ukur for b in u["baris"]]
+            tulis = [token_per_detik(u["baris"], "tulis") for u in ukur]
+            tabel_laju.append({
+                "model": model, "putaran": len(ukur), "ukuran_mb": info["ukuran_mb"],
+                "vram_mb": round(np.mean([u["vram_mb"] for u in ukur])),
+                "lapisan_gpu": ", ".join(sorted(lapisan)), "detik_p50": float(np.median([b["detik"] for b in semua])),
+                "detik_p95": float(np.percentile([b["detik"] for b in semua], 95)),
+                "token_baca/s": float(np.mean([token_per_detik(u["baris"], "baca") for u in ukur])),
+                "token_tulis/s": float(np.mean(tulis)),
+                "tulis_min-maks": f"{min(tulis):.1f}-{max(tulis):.1f}",
+                "konteks_unik/tanya": per_tanya,
+                "terpotong_%": round(100 * np.mean([b["berhenti"] == "length" for b in jawab.values()])),
+                f"jam_{cfg['perkiraan_pertanyaan']}_tanya": detik * cfg["perkiraan_pertanyaan"] / 3600,
+            })
 
     bagian = [f"# Ringkasan {cfg['nama']}", f"{len(pertanyaan)} pertanyaan, top-{cfg['pencarian']['top_k']}.",
               "## Pencarian per database", _tabel(tabel_db)]
@@ -92,17 +113,48 @@ def jalankan(cfg):
     if tabel_mutu:
         _csv(dh / "jawaban.csv", rinci)
         _csv(dh / "mutu.csv", tabel_mutu)
-        _csv(dh / "kecepatan.csv", tabel_laju)
         uji = _uji(skor, _kelompok(kondisi, cari, pertanyaan))
-        bagian += ["## Mutu jawaban", _tabel(tabel_mutu), "## Kecepatan LLM", _tabel(tabel_laju)]
+        bagian += ["## Mutu jawaban", _tabel(tabel_mutu)]
+        if tabel_laju:
+            _csv(dh / "kecepatan.csv", tabel_laju)
+            _csv(dh / "kecepatan_putaran.csv", putaran)
+            bagian += ["## Kecepatan LLM", _tabel(tabel_laju), *catatan]
         if uji:
             _csv(dh / "uji_statistik.csv", uji)
             bagian += ["## Uji permutasi berpasangan (F1, koreksi Holm)", _tabel(uji)]
         if len(pertanyaan) < 100:
             bagian.append(f"> Dengan {len(pertanyaan)} pertanyaan, angka mutu hanya untuk mengecek "
                           "bahwa alurnya berjalan, bukan untuk menyimpulkan model mana yang lebih baik.")
+    bagian += _lingkungan(dh / "lingkungan.json")
     tulis_teks(dh / "ringkasan.md", "\n\n".join(bagian) + "\n")
     print("\n\n".join(bagian))
+
+
+def _baca_laju(cfg, model):
+    hasil = []
+    for p in range(1, cfg["kecepatan"]["putaran"] + 1):
+        path = cfg["dir_hasil"] / "laju" / f"{p}-{nama_berkas(model)}.json"
+        if not path.exists():
+            print(f"[{model}] kecepatan putaran {p} belum diukur, tabel kecepatan dilewati")
+            return []
+        hasil.append(json.loads(path.read_text(encoding="utf-8")))
+    return hasil
+
+
+def _lingkungan(path):
+    if not path.exists():
+        return []
+    x = json.loads(path.read_text(encoding="utf-8"))
+    lap, dok = x["laptop"], x["docker"]
+    return [
+        "## Lingkungan",
+        f"{lap['cpu']}, RAM {lap['ram_gb']} GB, GPU {lap['gpu'] or 'tidak ada'}, {lap['os']}. "
+        f"Docker {dok['versi']} (kernel {dok['kernel']}, RAM {dok['ram_gb']} GB). "
+        f"Ollama {x['ollama']['versi']} di {x['ollama']['berjalan_di']}.",
+        _tabel([{"kontainer": k, "os": v["os"], "cpu": v["cpu"], "ram_gb": v["ram_gb"], "image": v["image"]}
+                for k, v in x["kontainer"].items()]),
+        "Digest model dan versi library ada di `lingkungan.json`.",
+    ]
 
 
 def _kelompok(kondisi, cari, pertanyaan):

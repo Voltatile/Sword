@@ -1,3 +1,4 @@
+# Library yang dipakai langsung. Versi persisnya ada di requirements.lock.txt.
 faiss-cpu>=1.12,<2
 numpy>=2.0,<3
 pgvector>=0.4,<1

@@ -1,12 +1,17 @@
-"""Tahap 1: jalankan pencarian di tiap database, satu per satu."""
+"""Tahap 1: jalankan pencarian di tiap database, satu per satu, dalam beberapa putaran."""
+import os
 import time
 
 import numpy as np
 
-from . import basisdata, kontainer
+from . import basisdata, host
 from .data import muat
-from .embedding import muat_vektor
-from .util import tulis_json, tulis_jsonl
+from .embedding import kunci_vektor, muat_vektor
+from .util import baca_ukuran, tulis_json, tulis_jsonl, urutan_putaran
+
+# Angka yang dirata-ratakan antar putaran.
+UKURAN = ("recall_eksak", "hit", "mrr", "p50_ms", "p95_ms", "detik_isi", "detik_indeks",
+          "ram_kosong_mb", "ram_mb", "ram_puncak_mb")
 
 
 def jalankan(cfg):
@@ -14,45 +19,69 @@ def jalankan(cfg):
     vk, vp = muat_vektor(cfg)
     p = cfg["pencarian"]
     keluar = cfg["dir_hasil"] / "pencarian"
+    atur = {"vektor": kunci_vektor(cfg), "semua_database": p["database"], "program": os.environ.get("RAGABL_TAG", ""),
+            **{k: p[k] for k in ("top_k", "hnsw", "pemanasan", "ulangan")}}
 
     # Acuan eksak selalu dihitung, walau faiss tidak dipilih di config.
     acuan = basisdata.Faiss(vk.shape[1], p["hnsw"])
     acuan.isi(vk)
     eksak = [{i for i, _ in acuan.cari(v, p["top_k"])} for v in vp]
+    del acuan
+
+    for r, urut in enumerate(urutan_putaran(len(p["database"]), p["putaran"]), 1):
+        for giliran, i in enumerate(urut, 1):
+            nama = p["database"][i]
+            path = keluar / "putaran" / f"{r}-{nama}.json"
+            if baca_ukuran(path, atur):
+                print(f"[putaran {r}] {nama} sudah diuji", flush=True)
+                continue
+            print(f"[putaran {r}] {nama} mulai", flush=True)
+            kelas = basisdata.KELAS[nama]
+            keadaan = host.minta("longgar")
+            if kelas.layanan:
+                host.minta("nyalakan", db=kelas.layanan)
+                basisdata.tunggu_siap(kelas.layanan)
+            ukuran, temuan = _uji(kelas, vk, vp, p)
+            if kelas.layanan:
+                host.minta("matikan")
+
+            baris = _nilai(korpus, pertanyaan, temuan, eksak, ukuran.pop("latensi_per_pertanyaan"))
+            for nilai, kolom in (("recall_eksak", "recall_eksak"), ("hit", "hit"), ("mrr", "rr")):
+                ukuran[nilai] = float(np.mean([b[kolom] for b in baris]))
+            tulis_json(path, {"pengaturan": atur, "database": nama, "putaran": r, "giliran": giliran,
+                              "jumlah_chunk": len(vk), "dimensi": vk.shape[1], "sebelum_dinyalakan": keadaan,
+                              **ukuran, "baris": baris})
+            print(f"[putaran {r}] {nama} recall terhadap eksak {ukuran['recall_eksak']:.3f}, hit {ukuran['hit']:.3f}, "
+                  f"p50 {ukuran['p50_ms']:.2f} ms, indeks {ukuran['detik_indeks']:.1f} s, "
+                  f"RAM {ukuran['ram_mb']} MB", flush=True)
 
     for nama in p["database"]:
-        print(f"[{nama}] mulai", flush=True)
-        kelas = basisdata.KELAS[nama]
-        try:
-            if kelas.layanan:
-                kontainer.nyalakan(kelas.layanan)
-            ukuran, temuan = _uji(kelas, vk, vp, p)
-        finally:
-            if kelas.layanan:
-                kontainer.matikan_semua()
+        ukur = [baca_ukuran(keluar / "putaran" / f"{r}-{nama}.json", atur) for r in range(1, p["putaran"] + 1)]
+        # LLM menjawab memakai chunk dari putaran pertama.
+        tulis_jsonl(keluar / f"{nama}.jsonl", ukur[0]["baris"])
+        tulis_json(keluar / f"{nama}.json", _gabung(nama, ukur))
 
-        baris = []
-        for q, hasil, acu, ms in zip(pertanyaan, temuan, eksak, ukuran.pop("latensi_per_pertanyaan")):
-            ids = [i for i, _ in hasil]
-            emas = [r for r, i in enumerate(ids, 1) if korpus[i]["id"] in q["chunk_emas"]]
-            baris.append({
-                "qid": q["qid"], "chunk": [korpus[i]["id"] for i in ids],
-                "skor": [round(s, 6) for _, s in hasil],
-                "recall_eksak": len(acu & set(ids)) / len(acu),
-                "hit": int(bool(emas)), "rr": 1 / emas[0] if emas else 0.0,
-                "latensi_ms": ms,
-            })
-        ukuran.update(
-            database=nama, jumlah_chunk=len(vk), dimensi=vk.shape[1], top_k=p["top_k"], hnsw=p["hnsw"],
-            recall_eksak=float(np.mean([b["recall_eksak"] for b in baris])),
-            hit=float(np.mean([b["hit"] for b in baris])),
-            mrr=float(np.mean([b["rr"] for b in baris])),
-        )
-        tulis_jsonl(keluar / f"{nama}.jsonl", baris)
-        tulis_json(keluar / f"{nama}.json", ukuran)
-        print(f"[{nama}] recall terhadap eksak {ukuran['recall_eksak']:.3f}, hit {ukuran['hit']:.3f}, "
-              f"p50 {ukuran['p50_ms']:.2f} ms, indeks {ukuran['detik_indeks']:.1f} s, "
-              f"RAM {ukuran['ram_mb']} MB", flush=True)
+
+def _nilai(korpus, pertanyaan, temuan, eksak, latensi):
+    baris = []
+    for q, hasil, acu, ms in zip(pertanyaan, temuan, eksak, latensi):
+        ids = [i for i, _ in hasil]
+        emas = [r for r, i in enumerate(ids, 1) if korpus[i]["id"] in q["chunk_emas"]]
+        baris.append({
+            "qid": q["qid"], "chunk": [korpus[i]["id"] for i in ids],
+            "skor": [round(s, 6) for _, s in hasil],
+            "recall_eksak": len(acu & set(ids)) / len(acu),
+            "hit": int(bool(emas)), "rr": 1 / emas[0] if emas else 0.0,
+            "latensi_ms": ms,
+        })
+    return baris
+
+
+def _gabung(nama, ukur):
+    def rentang(k):
+        return f"{min(u[k] for u in ukur):.2f}-{max(u[k] for u in ukur):.2f}"
+    return {"database": nama, "putaran": len(ukur), **{k: float(np.mean([u[k] for u in ukur])) for k in UKURAN},
+            "p50_min-maks": rentang("p50_ms"), "indeks_min-maks": rentang("detik_indeks")}
 
 
 def _uji(kelas, vk, vp, p):
@@ -60,10 +89,10 @@ def _uji(kelas, vk, vp, p):
     try:
         u = {}
         if kelas.layanan:
-            u["ram_kosong_mb"] = kontainer.ram_mb(kelas.layanan)
-            with kontainer.PemantauRam(kelas.layanan) as pantau:
-                u["detik_isi"], u["detik_indeks"] = _isi_dan_indeks(db, vk)
-            u["ram_puncak_mb"] = pantau.puncak
+            u["ram_kosong_mb"] = host.minta("ram", db=kelas.layanan)
+            host.minta("pantau_mulai", db=kelas.layanan)
+            u["detik_isi"], u["detik_indeks"] = _isi_dan_indeks(db, vk)
+            u["ram_puncak_mb"] = host.minta("pantau_selesai")
         else:
             u["detik_isi"], u["detik_indeks"] = _isi_dan_indeks(db, vk)
             u["ram_kosong_mb"], u["ram_puncak_mb"] = 0.0, round(vk.nbytes / 2**20, 1)
@@ -81,7 +110,7 @@ def _uji(kelas, vk, vp, p):
                 waktu[u_ke, j] = (time.perf_counter() - t) * 1000
         u["p50_ms"], u["p95_ms"] = (float(x) for x in np.percentile(waktu, [50, 95]))
         u["latensi_per_pertanyaan"] = np.median(waktu, axis=0).round(3).tolist()
-        u["ram_mb"] = kontainer.ram_mb(kelas.layanan) if kelas.layanan else u["ram_puncak_mb"]
+        u["ram_mb"] = host.minta("ram", db=kelas.layanan) if kelas.layanan else u["ram_puncak_mb"]
         u["ram_puncak_mb"] = max(u["ram_puncak_mb"], u["ram_mb"])
         return u, temuan
     finally:

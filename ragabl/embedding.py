@@ -9,10 +9,13 @@ from .data import muat
 from .util import Galat, sidik, tulis_json
 
 
-def _dir(cfg):
+def kunci_vektor(cfg):
     korpus, pertanyaan = muat(cfg)
-    kunci = sidik([cfg["embedding"]["model"], [c["teks"] for c in korpus], [q["pertanyaan"] for q in pertanyaan]])
-    return cfg["dir_data"] / "embedding" / kunci
+    return sidik([cfg["embedding"]["model"], [c["teks"] for c in korpus], [q["pertanyaan"] for q in pertanyaan]])
+
+
+def _dir(cfg):
+    return cfg["dir_data"] / "embedding" / kunci_vektor(cfg)
 
 
 def _norm(v):
@@ -33,7 +36,7 @@ def jalankan(cfg):
         else:
             dim = len(ollama.embed(e["model"], ["tes"])[0])
             peta = np.lib.format.open_memmap(d / "korpus.npy", mode="w+", dtype=np.float32, shape=(n, dim))
-        mulai, awal = time.monotonic(), selesai
+        mulai, awal = time.perf_counter(), selesai
         while selesai < n:
             akhir = min(selesai + e["batch"], n)
             peta[selesai:akhir] = _norm(ollama.embed(e["model"], [c["teks"] for c in korpus[selesai:akhir]]))
@@ -41,7 +44,7 @@ def jalankan(cfg):
             if (selesai // e["batch"]) % 10 == 0 or selesai == n:
                 peta.flush()
                 tulis_json(status, {"selesai": selesai, "total": n})
-                laju = (selesai - awal) / (time.monotonic() - mulai)
+                laju = (selesai - awal) / (time.perf_counter() - mulai)
                 print(f"embedding {selesai}/{n} ({laju:.1f} chunk/detik, "
                       f"sisa {(n - selesai) / laju / 60:.0f} menit)", flush=True)
     if not (d / "pertanyaan.npy").exists():

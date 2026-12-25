@@ -18,9 +18,9 @@ def jalankan(cfg):
         r = subprocess.run(["docker", "info", "--format", "{{.MemTotal}}"], capture_output=True, text=True, timeout=30)
         gb = int(r.stdout.strip()) / 2**30 if r.returncode == 0 else 0
         lapor(gb > 0, "Docker berjalan", "Buka Docker Desktop dan tunggu sampai siap")
-        if gb and "milvus" in cfg["pencarian"]["database"]:
-            lapor(gb >= 7.5, f"Memori untuk Docker {gb:.1f} GB",
-                  "Milvus butuh 8 GB. Isi %UserProfile%\\.wslconfig dengan [wsl2] memory=10GB, lalu wsl --shutdown")
+        if gb:
+            lapor(gb >= 9.2, f"Memori untuk Docker {gb:.1f} GB",
+                  "Database (6 GB) dan program (3 GB) butuh lebih dari 9 GB. Isi %UserProfile%\\.wslconfig dengan [wsl2] memory=10GB, lalu wsl --shutdown")
     except (FileNotFoundError, subprocess.TimeoutExpired, ValueError):
         lapor(False, "Docker berjalan", "Pasang atau buka Docker Desktop")
 

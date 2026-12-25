@@ -1,13 +1,14 @@
 import json
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
 import numpy as np
 import pytest
 
-from ragabl import data, embedding, jawab, metrik, ollama, ringkas
+from ragabl import basisdata, cari, data, embedding, host, jawab, laju, lingkungan, mesin, metrik, ollama, peluncur, ringkas
 from ragabl.kontainer import urai_ram
-from ragabl.util import Galat, tulis_json, tulis_jsonl
+from ragabl.util import AKAR, Galat, baca_jsonl, tulis_json, tulis_jsonl, urutan_putaran
 
 
 def test_pecah_menutup_semua_kata():
@@ -107,12 +108,14 @@ def cfg(tmp_path, monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), OllamaPalsu)
     Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setattr(ollama, "URL", f"http://127.0.0.1:{server.server_port}")
-    monkeypatch.setattr(jawab.kontainer, "matikan_semua", lambda: None)
+    monkeypatch.setattr(host, "minta", lambda nama, **arg: {
+        "longgar": {"ram_bebas_gb": 8.0, "vram_terpakai_mb": 500}, "vram": 1500,
+        "ram_bebas": 7.5, "lapisan_gpu": ["5/9"]}[nama])
     OllamaPalsu.chat = OllamaPalsu.embed = 0
     c = {"nama": "tes", "seed": 1, "data": ATUR, "dir_data": tmp_path / "data", "dir_hasil": tmp_path / "hasil",
          "embedding": {"model": "e", "batch": 6}, "pencarian": {"database": ["x", "y"], "top_k": 2},
          "jawaban": {"model": ["m"], "tanpa_rag": True, "cpu_saja": False, "num_ctx": 512, "num_predict": 8},
-         "perkiraan_pertanyaan": 300}
+         "kecepatan": {"pertanyaan": 2, "putaran": 3}, "perkiraan_pertanyaan": 300}
     tydi, miracl = _sumber()
     korpus, tanya = data.susun(tydi[:4], tydi[4:], miracl, 1, ATUR)
     d = data._dir(c)
@@ -159,8 +162,8 @@ def test_jawab_dan_ringkas(cfg, capsys):
             baris[0]["chunk"] = baris[0]["chunk"][::-1]
         tulis_jsonl(cfg["dir_hasil"] / "pencarian" / f"{db}.jsonl", baris)
         tulis_json(cfg["dir_hasil"] / "pencarian" / f"{db}.json", dict.fromkeys(
-            ("recall_eksak", "hit", "mrr", "p50_ms", "p95_ms", "detik_isi", "detik_indeks", "ram_mb",
-             "ram_puncak_mb"), 1.0) | {"database": db})
+            ("recall_eksak", "hit", "mrr", "p50_ms", "p50_min-maks", "p95_ms", "detik_isi", "detik_indeks",
+             "indeks_min-maks", "ram_mb", "ram_puncak_mb"), 1.0) | {"database": db})
     jawab.jalankan(cfg)
     # 3 tanpa RAG + 3 konteks sama + 1 konteks beda urutan + 1 pemanasan
     assert OllamaPalsu.chat == 8
@@ -168,7 +171,165 @@ def test_jawab_dan_ringkas(cfg, capsys):
     assert OllamaPalsu.chat == 8
     ringkas.jalankan(cfg)
     teks = (cfg["dir_hasil"] / "ringkasan.md").read_text(encoding="utf-8")
-    assert "tanpa_rag" in teks and "p_holm" in teks
+    assert "tanpa_rag" in teks and "p_holm" in teks and "Kecepatan LLM" not in teks
+
+    laju.jalankan(cfg)
+    # 3 putaran, masing-masing 1 pemanasan + 2 pertanyaan
+    assert OllamaPalsu.chat == 8 + 9
+    laju.jalankan(cfg)
+    assert OllamaPalsu.chat == 8 + 9
+    # Jawaban untuk konteks yang sudah tidak dipakai tidak boleh ikut dihitung.
+    for path in (cfg["dir_hasil"] / "jawaban").glob("*.jsonl"):
+        isi = list(baca_jsonl(path))
+        tulis_jsonl(path, [*isi, {**isi[-1], "kunci": "lama"}])
+    ringkas.jalankan(cfg)
+    kecepatan = (cfg["dir_hasil"] / "kecepatan.csv").read_text(encoding="utf-8").splitlines()
+    baris = dict(zip(kecepatan[0].split(","), kecepatan[1].split(",")))
+    assert float(baris["konteks_unik/tanya"]) == pytest.approx(4 / 3)
+    assert baris["putaran"] == "3" and float(baris["token_tulis/s"]) == 1.0 and baris["vram_mb"] == "1000"
+    assert len((cfg["dir_hasil"] / "kecepatan_putaran.csv").read_text(encoding="utf-8").splitlines()) == 4
+    # Konteks berubah: kecepatan lama tidak boleh dipakai diam-diam.
+    path = cfg["dir_hasil"] / "pencarian" / "x.jsonl"
+    tulis_jsonl(path, [{**b, "chunk": b["chunk"][:1]} for b in baca_jsonl(path)])
+    with pytest.raises(Galat, match="Pengaturan berubah"):
+        laju.jalankan(cfg)
     cfg["jawaban"]["num_ctx"] = 1024
     with pytest.raises(Galat, match="Pengaturan berubah"):
         jawab.jalankan(cfg)
+
+
+def test_urutan_model_bergantian():
+    u = urutan_putaran(4, 4)
+    assert all(sorted(x) == [0, 1, 2, 3] for x in u)
+    assert all(len({x[g] for x in u}) == 4 for g in range(4))
+    pasangan = [(a, b) for x in u for a, b in zip(x, x[1:])]
+    assert len(set(pasangan)) == len(pasangan)
+    assert urutan_putaran(1, 2) == [[0], [0]]
+
+
+def test_laptop_sibuk_ditunggu_lalu_dihentikan(monkeypatch):
+    batas = {"ram_bebas_gb": 4, "vram_terpakai_mb": 1000}
+    sibuk, longgar = {"ram_bebas_gb": 1, "vram_terpakai_mb": 500}, {"ram_bebas_gb": 6, "vram_terpakai_mb": 500}
+    # VRAM masih turun dari 900 ke 500: tunggu sampai dua bacaan berturut-turut sama.
+    bacaan = iter([sibuk, {**longgar, "vram_terpakai_mb": 900}, longgar, longgar])
+    monkeypatch.setattr(mesin, "keadaan", lambda: next(bacaan))
+    assert mesin.tunggu_longgar(batas, jeda=0) == longgar
+    assert next(bacaan, None) is None
+    monkeypatch.setattr(mesin, "keadaan", lambda: {**longgar, "vram_terpakai_mb": 1500})
+    with pytest.raises(Galat, match="Laptop sedang sibuk"):
+        mesin.tunggu_longgar(batas, sabar=0, jeda=0)
+
+
+def _peluncur(monkeypatch, capfd, isi_program):
+    """Jalankan program kecil di proses lain, dilayani peluncur yang asli tanpa Docker."""
+    dibersihkan = []
+    monkeypatch.setattr(peluncur.kontainer, "bersihkan", lambda: dibersihkan.append(1))
+    monkeypatch.setattr(peluncur.kontainer, "lingkungan_proses", lambda: None)
+    monkeypatch.setattr(peluncur.kontainer, "ram_mb", lambda db: 12.5)
+    monkeypatch.setattr(peluncur.mesin, "vram_terpakai_mb", lambda: 700)
+    program = "from ragabl import host\nfrom ragabl.util import Galat\n" + isi_program
+    kode = peluncur._hubungkan([sys.executable, "-X", "utf8", "-c", program], peluncur.Pelayan({"pengaman": {}}))
+    assert dibersihkan
+    return kode, capfd.readouterr()
+
+
+def test_program_dan_peluncur_saling_menjawab(monkeypatch, capfd):
+    kode, keluar = _peluncur(monkeypatch, capfd, """
+print("mulai é")
+print(host.minta("vram"), host.minta("ram", db="qdrant"))
+for nama in ("tidak_ada", "_layani"):
+    try:
+        host.minta(nama)
+    except Galat as e:
+        print("ditolak:", e)
+raise SystemExit(3)
+""")
+    assert kode == 3
+    assert keluar.out.splitlines() == ["mulai é", "700 12.5", "ditolak: Permintaan tidak dikenal: tidak_ada",
+                                       "ditolak: Permintaan tidak dikenal: _layani"]
+
+
+def test_program_mati_di_tengah_jalan(monkeypatch, capfd):
+    kode, _ = _peluncur(monkeypatch, capfd, """
+import json, os
+print(host.TANDA + json.dumps({"minta": "vram", "arg": {}}), flush=True)
+os._exit(7)
+""")
+    assert kode == 7
+
+
+def test_config_harus_di_folder_config():
+    assert peluncur._jalur_config(AKAR / "config" / "utama.yaml") == "config/utama.yaml"
+    with pytest.raises(Galat, match="folder"):
+        peluncur._jalur_config(AKAR / "README.md")
+
+
+def test_cari_beberapa_putaran(cfg, monkeypatch):
+    urutan = []
+
+    class Tiruan(basisdata.Faiss):
+        def isi(self, vektor):
+            urutan.append(self.nama)
+            super().isi(vektor)
+
+    monkeypatch.setattr(basisdata, "KELAS", {n: type(n, (Tiruan,), {"nama": n}) for n in ("x", "y")})
+    cfg["pencarian"] |= {"hnsw": {}, "pemanasan": 1, "ulangan": 2, "putaran": 2}
+    embedding.jalankan(cfg)
+    cari.jalankan(cfg)
+    assert urutan == ["x", "y", "y", "x"]
+    u = json.loads((cfg["dir_hasil"] / "pencarian" / "y.json").read_text(encoding="utf-8"))
+    assert u["putaran"] == 2 and u["recall_eksak"] == 1.0 and "-" in u["p50_min-maks"]
+    # Terputus sebelum putaran kedua y selesai: hanya bagian itu yang diulang.
+    (cfg["dir_hasil"] / "pencarian" / "putaran" / "2-y.json").unlink()
+    cari.jalankan(cfg)
+    assert urutan == ["x", "y", "y", "x", "y"]
+    cfg["pencarian"]["top_k"] = 1
+    with pytest.raises(Galat, match="Pengaturan berubah"):
+        cari.jalankan(cfg)
+
+
+def test_lingkungan_berbeda_ditolak(tmp_path, monkeypatch):
+    cfg = {"dir_hasil": tmp_path}
+    isi = {"docker": {"versi": "1"}, "ollama": {"model": {"a": "d1"}}, "kode": {"cari": 1}}
+    monkeypatch.setattr(lingkungan, "kumpulkan", lambda *_: isi)
+    lingkungan.catat(cfg, "cari", "i")
+    isi = {"docker": {"versi": "1"}, "ollama": {"model": {"b": "d2"}}, "kode": {"jawab": 2}}
+    lingkungan.catat(cfg, "jawab", "i")
+    x = json.loads((tmp_path / "lingkungan.json").read_text(encoding="utf-8"))
+    assert x["ollama"]["model"] == {"a": "d1", "b": "d2"} and x["kode"] == {"cari": 1, "jawab": 2}
+    isi = {**isi, "docker": {"versi": "2"}}
+    with pytest.raises(Galat, match="docker.versi: 1 -> 2"):
+        lingkungan.catat(cfg, "jawab", "i")
+
+
+def test_hanya_satu_pengujian(monkeypatch):
+    monkeypatch.setattr(peluncur, "PORT_KUNCI", 0)
+    with peluncur._kunci() as s:
+        monkeypatch.setattr(peluncur, "PORT_KUNCI", s.getsockname()[1])
+        with pytest.raises(Galat, match="pengujian lain"):
+            peluncur._kunci()
+    peluncur._kunci().close()
+
+
+def test_milvus_menggabung_sampai_satu_segmen(monkeypatch):
+    class Klien:
+        segmen, perintah = [28, 30, 42], 0
+
+        def list_persistent_segments(self, _):
+            return [type("Segmen", (), {"num_rows": n}) for n in self.segmen]
+
+        def compact(self, _):
+            self.perintah += 1
+            self.segmen = [self.segmen[0], sum(self.segmen[1:])] if len(self.segmen) > 2 else [sum(self.segmen)]
+            return self.perintah
+
+        def get_compaction_state(self, _):
+            return "Completed"
+
+    monkeypatch.setattr(basisdata.time, "sleep", lambda _: None)
+    db = object.__new__(basisdata.Milvus)
+    db.k, db.n = Klien(), 100
+    db._gabung_segmen()
+    assert db.k.segmen == [100] and db.k.perintah == 2
+    db._gabung_segmen()  # sudah satu segmen: tidak perlu digabung lagi
+    assert db.k.perintah == 2

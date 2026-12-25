@@ -6,8 +6,14 @@
 
 Vektor sudah dinormalkan, jadi semua database memakai inner product
 (hasilnya sama dengan cosine similarity) dengan parameter HNSW yang sama.
+
+Nama host di bawah adalah nama layanan di docker-compose.yml: program berjalan di
+kontainer pada jaringan yang sama dengan database.
 """
 import time
+
+from . import host
+from .util import Galat
 
 NAMA = "chunk"
 
@@ -41,7 +47,7 @@ class Qdrant:
         from qdrant_client import QdrantClient, models
         self.m = models
         self.ef = hnsw["ef_search"]
-        self.k = QdrantClient(host="127.0.0.1", port=6333, grpc_port=6334, prefer_grpc=True, timeout=600)
+        self.k = QdrantClient(host="qdrant", port=6333, grpc_port=6334, prefer_grpc=True, timeout=600)
         self.k.create_collection(
             NAMA,
             vectors_config=models.VectorParams(size=dim, distance=models.Distance.DOT),
@@ -85,7 +91,7 @@ class PgVector:
         import psycopg
         from pgvector.psycopg import register_vector
         self.hnsw = hnsw
-        self.k = psycopg.connect("host=127.0.0.1 port=5433 user=rag password=rag dbname=rag", autocommit=True)
+        self.k = psycopg.connect("host=pgvector port=5432 user=rag password=rag dbname=rag", autocommit=True)
         self.k.execute("CREATE EXTENSION vector")
         register_vector(self.k)
         self.k.execute(f"CREATE TABLE {NAMA} (id integer PRIMARY KEY, v vector({int(dim)}))")
@@ -98,6 +104,10 @@ class PgVector:
 
     def bangun_indeks(self):
         h = self.hnsw
+        # Vektor disimpan di luar tabel utama (TOAST), sehingga Postgres mengira tabelnya kecil dan
+        # membangun indeks dengan satu proses. 7 pekerja + 1 proses utama = 8 CPU, batas semua database.
+        self.k.execute(f"ALTER TABLE {NAMA} SET (parallel_workers = 7)")
+        self.k.execute("SET max_parallel_maintenance_workers = 7")
         self.k.execute(f"CREATE INDEX ON {NAMA} USING hnsw (v vector_ip_ops) "
                        f"WITH (m = {int(h['m'])}, ef_construction = {int(h['ef_construction'])})")
         self.k.execute(f"ANALYZE {NAMA}")
@@ -123,7 +133,7 @@ class Milvus:
     def __init__(self, dim, hnsw):
         from pymilvus import DataType, MilvusClient
         self.hnsw = hnsw
-        self.k = MilvusClient("http://127.0.0.1:19530", timeout=600)
+        self.k = MilvusClient("http://milvus:19530", timeout=600)
         skema = MilvusClient.create_schema(auto_id=False)
         skema.add_field("id", DataType.INT64, is_primary=True)
         skema.add_field("v", DataType.FLOAT_VECTOR, dim=dim)
@@ -131,21 +141,44 @@ class Milvus:
         self.k.create_collection(NAMA, schema=skema, consistency_level="Strong")
 
     def isi(self, vektor):
-        for a in range(0, len(vektor), 1000):
+        self.n = len(vektor)
+        for a in range(0, self.n, 1000):
             self.k.insert(NAMA, [{"id": a + j, "v": v} for j, v in enumerate(vektor[a:a + 1000])])
         self.k.flush(NAMA)
 
     def bangun_indeks(self):
+        self._gabung_segmen()
         p = self.k.prepare_index_params()
         p.add_index("v", index_type="HNSW", metric_type="IP",
                     params={"M": self.hnsw["m"], "efConstruction": self.hnsw["ef_construction"]})
         self.k.create_index(NAMA, p)
-        batas = time.monotonic() + 3600
-        while self.k.describe_index(NAMA, "v")["pending_index_rows"] > 0:
-            if time.monotonic() > batas:
-                raise TimeoutError("Indeks Milvus belum selesai")
-            time.sleep(0.2)
+        self._tunggu(lambda: self.k.describe_index(NAMA, "v")["pending_index_rows"] == 0, "Indeks")
         self.k.load_collection(NAMA)
+
+    def _gabung_segmen(self):
+        """Satukan data menjadi satu segmen, seperti Qdrant.
+
+        Tanpa ini Milvus menggabungnya sendiri di latar belakang sekitar semenit kemudian dan membangun
+        ulang indeksnya, tepat saat latensi sedang diukur. Satu perintah belum tentu menghasilkan satu segmen.
+        """
+        def tergabung():
+            if self._baris_segmen() == [self.n]:
+                return True
+            kerja = self.k.compact(NAMA)
+            self._tunggu(lambda: self.k.get_compaction_state(kerja) == "Completed", "Penggabungan segmen")
+            return self._baris_segmen() == [self.n]
+        self._tunggu(tergabung, "Penggabungan segmen", 300)
+
+    def _baris_segmen(self):
+        return [s.num_rows for s in self.k.list_persistent_segments(NAMA)]
+
+    @staticmethod
+    def _tunggu(selesai, apa, batas=3600):
+        akhir = time.monotonic() + batas
+        while not selesai():
+            if time.monotonic() > akhir:
+                raise TimeoutError(f"{apa} Milvus belum selesai setelah {batas} detik")
+            time.sleep(0.2)
 
     def cari(self, v, k):
         r = self.k.search(NAMA, [v], anns_field="v", limit=k,
@@ -164,19 +197,27 @@ def siap(nama):
     import requests
     try:
         if nama == "qdrant":
-            return requests.get("http://127.0.0.1:6333/readyz", timeout=3).ok
+            return requests.get("http://qdrant:6333/readyz", timeout=3).ok
         if nama == "milvus":
-            if not requests.get("http://127.0.0.1:9091/healthz", timeout=3).ok:
+            if not requests.get("http://milvus:9091/healthz", timeout=3).ok:
                 return False
             from pymilvus import MilvusClient
-            k = MilvusClient("http://127.0.0.1:19530", timeout=5)
+            k = MilvusClient("http://milvus:19530", timeout=5)
             k.list_collections()
             k.close()
             return True
         if nama == "pgvector":
             import psycopg
-            psycopg.connect("host=127.0.0.1 port=5433 user=rag password=rag dbname=rag", connect_timeout=3).close()
+            psycopg.connect("host=pgvector port=5432 user=rag password=rag dbname=rag", connect_timeout=3).close()
             return True
     except Exception:
         return False
     raise ValueError(nama)
+
+
+def tunggu_siap(nama, batas=300):
+    akhir = time.monotonic() + batas
+    while not siap(nama):
+        if time.monotonic() > akhir:
+            raise Galat(f"{nama} tidak siap setelah {batas} detik. Log terakhir:\n{host.minta('log', db=nama)}")
+        time.sleep(1)

@@ -1,27 +1,39 @@
 # Tiap database punya profile sendiri karena hanya satu yang boleh menyala.
 # Data sengaja tidak disimpan di volume: indeks dibangun ulang tiap pengujian
 # supaya waktu dan RAM-nya selalu diukur dari keadaan kosong.
+#
+# Image dikunci dengan digest, karena isi sebuah tag bisa diganti pembuatnya.
+# Tidak ada port yang dibuka ke Windows: program eksperimen berada di jaringan yang sama.
 name: rag-ablasi
+
+# Batas yang sama untuk semua database. Swap dimatikan (memswap = mem).
+# 6 GB + 3 GB untuk program tetap muat di Docker 10 GB, jadi keduanya tidak berebut.
+x-batas-database: &batas
+  cpus: 8
+  mem_limit: 6g
+  memswap_limit: 6g
+
 services:
   qdrant:
-    image: qdrant/qdrant:v1.21.0
+    <<: *batas
+    image: qdrant/qdrant:v1.21.0@sha256:2cbc4543e574deb7df55e41eea0acfe577765ed5c3eebd850e9b6000466aeb23
     profiles: [qdrant]
-    ports: ["127.0.0.1:6333:6333", "127.0.0.1:6334:6334"]
 
   pgvector:
-    image: pgvector/pgvector:1.0.0-pg18
+    <<: *batas
+    image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
     profiles: [pgvector]
-    # Pembangunan indeks paralel memakai /dev/shm; bawaan Docker hanya 64 MB.
+    # Pembangunan indeks paralel memesan maintenance_work_mem di /dev/shm; bawaan Docker hanya 64 MB.
     shm_size: 2gb
     environment:
       POSTGRES_USER: rag
       POSTGRES_PASSWORD: rag
       POSTGRES_DB: rag
-    command: ["postgres", "-c", "shared_buffers=1GB", "-c", "maintenance_work_mem=2GB"]
-    ports: ["127.0.0.1:5433:5432"]
+    command: ["postgres", "-c", "shared_buffers=1GB", "-c", "maintenance_work_mem=1GB"]
 
   milvus:
-    image: milvusdb/milvus:v3.0.8
+    <<: *batas
+    image: milvusdb/milvus:v3.0.8@sha256:39abb1ad0b8672e97c2ed9befad7cae08bbc02e78c5e78bbd20f2d192dbad470
     profiles: [milvus]
     security_opt: ["seccomp:unconfined"]
     environment:
@@ -34,4 +46,29 @@ services:
       - ./docker/milvus/embedEtcd.yaml:/milvus/configs/embedEtcd.yaml:ro
       - ./docker/milvus/user.yaml:/milvus/configs/user.yaml:ro
     command: ["milvus", "run", "standalone"]
-    ports: ["127.0.0.1:19530:19530", "127.0.0.1:9091:9091"]
+
+  # Dijalankan oleh `python -m ragabl`, bukan dengan `docker compose up`.
+  program:
+    # Tag berisi sidik Dockerfile dan requirements.lock.txt (lihat ragabl/kontainer.py),
+    # jadi mengubah salah satunya otomatis membangun image baru.
+    image: rag-ablasi-program:${RAGABL_TAG:-manual}
+    build:
+      context: .
+      dockerfile: docker/program/Dockerfile
+    profiles: [program]
+    cpus: 4
+    mem_limit: 3g
+    memswap_limit: 3g
+    init: true
+    environment:
+      RAGABL_DALAM: "1"
+      OLLAMA_URL: http://host.docker.internal:11435
+      RAGABL_TAG: ${RAGABL_TAG:-manual}
+    # Ditulis eksplisit supaya tetap jalan bila Docker disetel memakai DNS lain.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - ./ragabl:/app/ragabl:ro
+      - ./config:/app/config:ro
+      - ./tests:/app/tests:ro
+      - ./data:/app/data
+      - ./hasil:/app/hasil

@@ -2,6 +2,8 @@
 
 Kode eksperimen untuk membandingkan beberapa LLM lokal dan beberapa vector database pada RAG berbahasa Indonesia. Semuanya berjalan di komputer sendiri: tidak ada data yang dikirim ke API luar.
 
+**Hasil eksperimennya ada di [HASIL.md](HASIL.md).**
+
 | Bagian | Pilihan |
 |---|---|
 | Vector database | Qdrant, pgvector, Milvus, dan FAISS Flat (pencarian eksak, sebagai acuan) |
@@ -14,7 +16,7 @@ Kode eksperimen untuk membandingkan beberapa LLM lokal dan beberapa vector datab
 ## Persiapan di Windows
 
 1. Pasang [Docker Desktop](https://www.docker.com/products/docker-desktop/), [Ollama](https://ollama.com/download), dan Python 3.12.
-2. Beri Docker RAM yang cukup untuk Milvus. Buat berkas `%UserProfile%\.wslconfig` berisi:
+2. Beri Docker RAM yang cukup untuk database (6 GB) dan program (3 GB). Buat berkas `%UserProfile%\.wslconfig` berisi:
 
    ```ini
    [wsl2]
@@ -26,7 +28,7 @@ Kode eksperimen untuk membandingkan beberapa LLM lokal dan beberapa vector datab
 
    ```powershell
    py -3.12 -m venv .venv
-   .venv\Scripts\python -m pip install -r requirements.txt
+   .venv\Scripts\python -m pip install -r requirements.lock.txt
 
    ollama pull bge-m3
    ollama pull qwen3.5:4b
@@ -35,7 +37,9 @@ Kode eksperimen untuk membandingkan beberapa LLM lokal dan beberapa vector datab
    ollama pull aisingapore/Gemma-SEA-LION-v4.5-E2B-IT:q4_k_m
    ```
 
-Tutup aplikasi berat sebelum mulai, terutama perekam layar dan browser.
+Tutup aplikasi berat sebelum mulai, terutama perekam layar dan browser. Jangan perbarui Ollama sampai eksperimen selesai: versinya dicatat, dan hasil dari versi berbeda tidak bisa dicampur.
+
+Saat pertama dijalankan, program membangun satu image kecil berisi Python dan library-nya. Model, dataset, dan image database tidak diunduh ulang saat kode diubah, karena semuanya disimpan di luar image itu. Jangan jalankan `docker system prune -a`: image database ikut terhapus dan harus diunduh lagi.
 
 ## Menjalankan
 
@@ -48,33 +52,57 @@ Tutup aplikasi berat sebelum mulai, terutama perekam layar dan browser.
 
 Lihat perkiraan waktu di hasil uji coba sebelum menjalankan `utama.yaml`.
 
-Setiap tahap juga bisa dijalankan sendiri, dengan urutan `data`, `embed`, `cari`, `jawab`, `ringkas`. Tahap `embed` dan `jawab` melanjutkan dari posisi terakhir kalau terputus: jalankan lagi perintah yang sama.
+Setiap tahap juga bisa dijalankan sendiri, dengan urutan `data`, `embed`, `cari`, `jawab`, `laju`, `ringkas`. Tahap `embed`, `cari`, `jawab`, dan `laju` melanjutkan dari posisi terakhir kalau terputus: jalankan lagi perintah yang sama.
 
 ## Cara kerjanya
 
 1. **`data`** mengunduh dataset, memecah passage panjang, lalu mengambil sampel pertanyaan dengan seed tetap.
 2. **`embed`** membuat vektor korpus dan pertanyaan.
-3. **`cari`** menyalakan satu database, mengisi data, membangun indeks HNSW, menjalankan semua pertanyaan, menyimpan chunk yang ditemukan, lalu mematikan database itu sebelum lanjut ke berikutnya.
+3. **`cari`** menyalakan satu database, mengisi data, membangun indeks HNSW, menjalankan semua pertanyaan, menyimpan chunk yang ditemukan, lalu mematikan database itu sebelum lanjut ke berikutnya. Semuanya diulang empat putaran dari keadaan kosong, dengan urutan database berbeda. LLM menjawab memakai chunk dari putaran pertama.
 4. **`jawab`** berjalan saat semua database mati. Tiap LLM menjawab memakai chunk yang sudah disimpan. Kalau dua database menemukan chunk yang sama dengan urutan yang sama, jawabannya dibuat sekali dan dipakai bersama.
-5. **`ringkas`** membuat tabel di `hasil/<nama>/`.
+5. **`laju`** mengukur kecepatan LLM dalam empat putaran. Tiap model mendapat setiap giliran tepat sekali, supaya suhu laptop dan giliran tidak menguntungkan salah satu model.
+6. **`ringkas`** membuat tabel di `hasil/<nama>/`.
+
+## Lingkungan pengujian
+
+| Bagian | Berjalan di |
+|---|---|
+| Program eksperimen dan FAISS | Kontainer `program` (4 CPU, 3 GB) |
+| Qdrant, pgvector, Milvus | Kontainer masing-masing, bergantian, dengan batas yang sama (8 CPU, 6 GB, tanpa swap) |
+| Embedding dan LLM | Ollama di Windows (port 11435), supaya bisa memakai GPU tanpa mengunduh ulang model |
+| Peluncur (`python -m ragabl`) | Windows: menyalakan kontainer, membaca RAM dan VRAM laptop |
+
+- **Versi dikunci.** Image memakai digest, dan library memakai versi persis dari `requirements.lock.txt`. Mengubah `Dockerfile` atau berkas itu otomatis membangun image baru.
+- **Laptop diperiksa** sebelum tiap database dan tiap model. Kalau RAM bebas kurang atau VRAM dipakai aplikasi lain (batasnya di bagian `pengaman` pada config), program menunggu paling lama 15 menit lalu berhenti. Angkanya ikut disimpan di hasil.
+- **Lingkungan dicatat** di `lingkungan.json`: digest image dan model, OS tiap image, versi library, kernel, serta spesifikasi laptop. Kalau salah satunya berubah, program menolak menambah hasil ke folder yang sama.
+- **Server Ollama terpisah.** Program menyalakan server Ollama sendiri dan mematikannya setelah selesai, jadi setelan aplikasi Ollama tidak berpengaruh. Cache prompt dimatikan, karena bisa memakan RAM sampai 8 GB dan besarnya berbeda jauh antar model.
+- **Opsi LLM disamakan.** Temperature 0 dan semua penalti dimatikan (bawaan Qwen: `presence_penalty` 1,5). Model draft bawaan Gemma 4 juga dimatikan, karena model lain tidak punya.
+- **Hanya satu pengujian** bisa berjalan pada satu waktu.
 
 ## Isi hasil
 
 | Berkas | Isi |
 |---|---|
 | `ringkasan.md` | Semua tabel dalam satu berkas |
-| `pencarian.csv` | Recall terhadap pencarian eksak, hit, MRR, latensi, waktu indeks, RAM |
+| `pencarian.csv` | Recall terhadap pencarian eksak, hit, MRR, latensi, waktu indeks, RAM (rata-rata semua putaran) |
+| `pencarian/putaran/` | Angka tiap database di tiap putaran |
 | `mutu.csv` | F1 dengan selang 95%, exact match, jawaban termuat, tingkat menolak |
 | `kecepatan.csv` | Detik per jawaban, token per detik, VRAM yang dipakai, perkiraan jam |
+| `kecepatan_putaran.csv` | Kecepatan di tiap putaran, jumlah lapisan di GPU, serta RAM dan VRAM sebelum model dimuat |
+| `lingkungan.json` | Versi dan spesifikasi semua yang dipakai |
+| `ollama.log` | Catatan server Ollama selama pengujian |
 | `uji_statistik.csv` | Uji permutasi berpasangan dengan koreksi Holm |
 | `jawaban.csv` | Setiap jawaban, untuk dibaca dan diperiksa manual |
 
 ## Yang perlu diingat saat membaca hasil
 
+- **OS di dalam image database tidak sama.** Milvus memakai Ubuntu 22.04, sedangkan Qdrant dan pgvector memakai Debian 13. Yang dibandingkan adalah image resmi tiap database; yang disamakan adalah mesin, kernel, batas CPU dan RAM, data, dan parameter HNSW.
+- **Kecepatan LLM diukur di Windows dan database di Docker**, jadi keduanya tidak untuk dibandingkan satu sama lain.
 - **FAISS berjalan di dalam proses Python**, tanpa jaringan. Latensi dan RAM-nya tidak sebanding langsung dengan database lain. Pakai FAISS sebagai acuan recall.
-- **Parameter HNSW disamakan** (`m`, `ef_construction`, `ef_search`), tetapi pengaturan lain memakai bawaan tiap database.
+- **Parameter HNSW disamakan** (`m`, `ef_construction`, `ef_search`), tetapi pengaturan lain memakai bawaan tiap database. Pengecualiannya pgvector: memori bawaannya terlalu kecil untuk membangun indeks (`shared_buffers` dan `maintenance_work_mem` diisi 1 GB), dan jumlah prosesnya diatur 8 supaya memakai semua CPU yang diizinkan. Memori 1 GB itu dipesan di muka, jadi ikut terhitung di `ram_puncak_mb`.
+- **Data Milvus digabung menjadi satu segmen sebelum indeks dibangun**, dan waktunya ikut terhitung di `detik_indeks`. Kalau tidak, Milvus menggabungnya sendiri di latar belakang dan membangun ulang indeksnya saat latensi sedang diukur. Qdrant juga memakai satu segmen.
 - **`hit` cenderung lebih rendah dari kenyataan**, karena chunk lain yang kebetulan memuat jawaban tidak dihitung benar.
-- **Kecepatan LLM bergantung pada seberapa banyak model muat di GPU.** Kalau `vram_mb` jauh di bawah `ukuran_mb`, sebagian model berjalan di CPU. Untuk perbandingan tanpa GPU, isi `cpu_saja: true` dan ganti `nama` di config.
+- **Kecepatan LLM bergantung pada seberapa banyak model muat di GPU.** Kolom `lapisan_gpu` menunjukkan pembagiannya, misalnya 15/33 berarti 18 lapisan berjalan di CPU. Untuk perbandingan tanpa GPU, isi `cpu_saja: true` dan ganti `nama` di config.
 - **F1 dan exact match menghukum jawaban panjang.** Kolom `memuat` membantu melihat jawaban yang benar tetapi bertele-tele.
 - **Sebagian label TyDiQA keliru.** Baca `jawaban.csv` sebelum menarik kesimpulan.
 

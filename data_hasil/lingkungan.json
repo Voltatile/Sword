@@ -1,0 +1,133 @@
+{
+  "laptop": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz",
+    "ram_gb": 15.77,
+    "gpu": "NVIDIA GeForce RTX 3050 Laptop GPU, 610.62, 4096 MiB"
+  },
+  "docker": {
+    "versi": "29.8.0",
+    "kernel": "6.18.33.1-microsoft-standard-WSL2",
+    "cpu": 12,
+    "ram_gb": 9.7
+  },
+  "kontainer": {
+    "qdrant": {
+      "image": "qdrant/qdrant:v1.21.0@sha256:2cbc4543e574deb7df55e41eea0acfe577765ed5c3eebd850e9b6000466aeb23",
+      "os": "Debian GNU/Linux 13 (trixie)",
+      "cpu": 8,
+      "ram_gb": 6.0
+    },
+    "pgvector": {
+      "image": "pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d",
+      "os": "Debian GNU/Linux 13 (trixie)",
+      "cpu": 8,
+      "ram_gb": 6.0
+    },
+    "milvus": {
+      "image": "milvusdb/milvus:v3.0.8@sha256:39abb1ad0b8672e97c2ed9befad7cae08bbc02e78c5e78bbd20f2d192dbad470",
+      "os": "Ubuntu 22.04.5 LTS",
+      "cpu": 8,
+      "ram_gb": 6.0
+    },
+    "program": {
+      "image": "rag-ablasi-program:7b81fee2595a",
+      "os": "Debian GNU/Linux 13 (trixie)",
+      "cpu": 4,
+      "ram_gb": 3.0,
+      "library": [
+        "annotated-types==0.8.0",
+        "anyio==4.16.0",
+        "cachetools==8.0.5",
+        "certifi==2026.11.20",
+        "charset-normalizer==3.5.3",
+        "colorama==0.4.6",
+        "dnspython==2.9.2",
+        "faiss-cpu==1.16.1",
+        "grpcio==1.86.1",
+        "h11==0.16.0",
+        "h2==4.4.1",
+        "hpack==4.2.0",
+        "httpcore==1.0.9",
+        "httpx==0.29.0",
+        "hyperframe==6.2.1",
+        "idna==3.22",
+        "iniconfig==2.3.1",
+        "numpy==2.5.5",
+        "packaging==26.4",
+        "pandas==3.1.2",
+        "pgvector==0.5.1",
+        "pluggy==1.7.0",
+        "portalocker==4.5.0",
+        "protobuf==7.37.1",
+        "psycopg==3.3.11",
+        "psycopg-binary==3.3.11",
+        "pydantic==2.14.4",
+        "pydantic_core==2.50.5",
+        "Pygments==2.21.1",
+        "pymilvus==3.0.7",
+        "pytest==9.2.0",
+        "python-dateutil==4.0.0",
+        "python-dotenv==1.2.4",
+        "PyYAML==6.0.5",
+        "qdrant-client==1.21.0",
+        "requests==2.34.2",
+        "typing-inspection==0.4.5",
+        "typing_extensions==4.16.0",
+        "tzdata==2026.6",
+        "urllib3==2.8.1"
+      ]
+    }
+  },
+  "ollama": {
+    "versi": "0.40.25",
+    "berjalan_di": "Windows",
+    "pengaturan": {
+      "OLLAMA_NUM_PARALLEL": "1",
+      "OLLAMA_MAX_LOADED_MODELS": "1",
+      "OLLAMA_NOPRUNE": "1",
+      "LLAMA_ARG_CACHE_RAM": "0"
+    },
+    "model": {
+      "bge-m3": {
+        "digest": "7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab",
+        "kuantisasi": "F16",
+        "ukuran_mb": 1104
+      },
+      "qwen3.5:4b": {
+        "digest": "d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04",
+        "kuantisasi": "Q4_K_M",
+        "ukuran_mb": 3170
+      },
+      "gemma4:e2b": {
+        "digest": "b37049369adfe3d2b653af0ab301a062ca5cbe96ace6aa0d3f2559ee9b563fc2",
+        "kuantisasi": "Q4_K_M",
+        "ukuran_mb": 4375
+      },
+      "gemma4:e4b": {
+        "digest": "dc35e8d9c6061baa6f0fa870975ab6932e2542b579b13ea0f199fa4bb7300c9c",
+        "kuantisasi": "Q4_K_M",
+        "ukuran_mb": 6279
+      },
+      "aisingapore/Gemma-SEA-LION-v4.5-E2B-IT:q4_k_m": {
+        "digest": "bd709144d14125027b6682de9cb878303124402b31a17177e0ccd88195110e49",
+        "kuantisasi": "Q4_K_M",
+        "ukuran_mb": 4209
+      }
+    }
+  },
+  "kode": {
+    "semua": {
+      "commit": "d694ee1884d6cbd9d66f8fc64bb028035d4b321f61d2c9c4433c8d02c3826898",
+      "ada_perubahan_belum_commit": true
+    },
+    "cari": {
+      "commit": "d694ee1884d6cbd9d66f8fc64bb028035d4b321f61d2c9c4433c8d02c3826898",
+      "ada_perubahan_belum_commit": true
+    },
+    "jawab": {
+      "commit": "d694ee1884d6cbd9d66f8fc64bb028035d4b321f61d2c9c4433c8d02c3826898",
+      "ada_perubahan_belum_commit": true
+    }
+  }
+}

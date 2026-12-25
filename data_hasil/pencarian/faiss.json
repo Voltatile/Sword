@@ -1,0 +1,16 @@
+{
+  "database": "faiss",
+  "putaran": 4,
+  "recall_eksak": 1.0,
+  "hit": 0.95,
+  "mrr": 0.8752222222222222,
+  "p50_ms": 96.30816249864438,
+  "p95_ms": 103.00344487795883,
+  "detik_isi": 0.21511489350086777,
+  "detik_indeks": 1.404149952577427e-05,
+  "ram_kosong_mb": 0.0,
+  "ram_mb": 390.6,
+  "ram_puncak_mb": 390.6,
+  "p50_min-maks": "94.84-97.29",
+  "indeks_min-maks": "0.00-0.00"
+}

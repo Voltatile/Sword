@@ -2,9 +2,16 @@
 
 Semua pengukuran dilakukan pada 25 Desember 2026. Angka utama ada di bagian [Eksperimen utama](#eksperimen-utama): 300 pertanyaan dan 100.000 chunk. Cara kerja dan cara menjalankannya ada di [README.md](README.md).
 
-Setiap jawaban LLM di eksperimen utama ada di [data_hasil/jawaban_utama.csv](data_hasil/jawaban_utama.csv): 6.000 baris (300 pertanyaan × 4 model × 5 kondisi) berisi pertanyaan, jawaban acuan, jawaban model, dan skornya. Kolom `hit` bernilai 1 bila chunk yang memuat jawaban ikut ditemukan, dan kosong untuk kondisi tanpa RAG.
+Data mentah eksperimen utama ada di folder [data_hasil](data_hasil):
 
-Berkas mentah lainnya (`hasil/`, `data/`) tidak masuk git, jadi hanya ada di laptop tempat eksperimen dijalankan. Semua angka di bawah disalin otomatis dari berkas itu.
+| Berkas | Isi |
+|---|---|
+| [`jawaban_utama.csv`](data_hasil/jawaban_utama.csv) | Setiap jawaban LLM: 6.000 baris (300 pertanyaan × 4 model × 5 kondisi) berisi pertanyaan, jawaban acuan, jawaban model, dan skornya. Kolom `hit` bernilai 1 bila chunk yang memuat jawaban ikut ditemukan, dan kosong untuk kondisi tanpa RAG |
+| [`pencarian/`](data_hasil/pencarian) | ID chunk yang diambil tiap database per pertanyaan, skor, dan latensinya. `putaran/` berisi angka tiap putaran; `*.jsonl` adalah putaran pertama, yang dipakai LLM untuk menjawab |
+| [`laju/`](data_hasil/laju) | Waktu dan jumlah token tiap jawaban di pengukuran kecepatan LLM, per putaran dan model |
+| [`lingkungan.json`](data_hasil/lingkungan.json) | Digest image dan model, versi library, dan spesifikasi laptop |
+
+Teks chunk tidak disertakan karena korpusnya sekitar 40 MB. Korpus yang sama bisa dibuat ulang dengan `python -m ragabl data --config config/utama.yaml`. Semua angka di bawah disalin otomatis dari berkas hasil.
 
 ## Ringkasan
 

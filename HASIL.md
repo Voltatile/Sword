@@ -2,7 +2,9 @@
 
 Semua pengukuran dilakukan pada 25 Desember 2026. Angka utama ada di bagian [Eksperimen utama](#eksperimen-utama): 300 pertanyaan dan 100.000 chunk. Cara kerja dan cara menjalankannya ada di [README.md](README.md).
 
-Berkas mentah (`hasil/`, `data/`) tidak masuk git, jadi hanya ada di laptop tempat eksperimen dijalankan. Isinya antara lain teks setiap jawaban LLM. Semua angka di bawah disalin otomatis dari berkas itu.
+Setiap jawaban LLM di eksperimen utama ada di [data_hasil/jawaban_utama.csv](data_hasil/jawaban_utama.csv): 6.000 baris (300 pertanyaan × 4 model × 5 kondisi) berisi pertanyaan, jawaban acuan, jawaban model, dan skornya. Kolom `hit` bernilai 1 bila chunk yang memuat jawaban ikut ditemukan, dan kosong untuk kondisi tanpa RAG.
+
+Berkas mentah lainnya (`hasil/`, `data/`) tidak masuk git, jadi hanya ada di laptop tempat eksperimen dijalankan. Semua angka di bawah disalin otomatis dari berkas itu.
 
 ## Ringkasan
 

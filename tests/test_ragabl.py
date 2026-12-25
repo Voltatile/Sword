@@ -1,3 +1,4 @@
+import csv
 import json
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -6,7 +7,7 @@ from threading import Thread
 import numpy as np
 import pytest
 
-from ragabl import basisdata, cari, data, embedding, host, jawab, laju, lingkungan, mesin, metrik, ollama, peluncur, ringkas
+from ragabl import basisdata, cari, data, embedding, host, jawab, laju, lingkungan, mesin, metrik, ollama, peluncur, penilaian, ringkas
 from ragabl.kontainer import urai_ram
 from ragabl.util import AKAR, Galat, baca_jsonl, tulis_json, tulis_jsonl, urutan_putaran
 
@@ -70,6 +71,68 @@ def test_susun_menolak_korpus_kurang():
     tydi, miracl = _sumber()
     with pytest.raises(Galat, match="MIRACL kurang"):
         data.susun(tydi[:4], tydi[4:], miracl, 1, {**ATUR, "ukuran_korpus": 500})
+
+
+def test_pertanyaan_dari_train():
+    tydi, miracl = _sumber()
+    kembar = {**tydi[0], "id": "q0b", "question_text": "siapa tokoh 0", "passage_text": "Budi0 juga disebut di sini.",
+              "answers": [{"text": "Budi0"}, {"text": "disebut di sini"}]}
+    dari_dev = {**tydi[4], "id": "q4b"}
+    korpus, tanya = data.susun([*tydi[:4], kembar, dari_dev], tydi[4:], miracl, 1,
+                               {**ATUR, "jumlah_pertanyaan": 4, "pertanyaan_dari": "train"})
+    # Kembaran disatukan dan pertanyaan yang juga ada di dev dibuang.
+    assert {q["qid"] for q in tanya} == {"q0", "q1", "q2", "q3"}
+    q0 = next(q for q in tanya if q["qid"] == "q0")
+    assert q0["jawaban"] == ["Budi0", "disebut di sini"] and len(q0["chunk_emas"]) == 2
+
+
+def test_instruksi_sama():
+    tanpa, rag = jawab.pesan("?", None, "sama"), jawab.pesan("?", ["a"], "sama")
+    assert tanpa[0] == rag[0]
+    assert jawab.pesan("?", None)[0] != jawab.pesan("?", ["a"])[0]
+    with pytest.raises(Galat, match="instruksi"):
+        jawab.instruksi({"jawaban": {"instruksi": "lain"}})
+
+
+def test_uji_setara():
+    acak = np.random.default_rng(0).normal(0, 0.1, 2000)
+    p, (bawah, atas) = metrik.uji_setara(acak, np.zeros(2000), 0.03)
+    assert p < 0.001 and -0.03 < bawah < atas < 0.03
+    assert metrik.uji_setara(acak + 0.03, np.zeros(2000), 0.03)[0] > 0.05
+    assert metrik.uji_setara([1, 0], [1, 0], 0.03) == (0.0, (0.0, 0.0))
+
+
+def test_kappa():
+    assert metrik.kappa(["1", "0", "1"], ["1", "0", "1"]) == 1.0
+    assert metrik.kappa(["1", "1", "0", "0"], ["1", "0", "1", "0"]) == 0.0
+    assert metrik.kappa(["1", "1"], ["1", "1"]) is None
+
+
+def test_interaksi():
+    sama = {(m, k): [0.5, 1.0, 0.0] * 20 for m in ("m", "n") for k in ("x", "y")}
+    assert ringkas._uji_interaksi(sama, ["x", "y"])[0]["p"] == 1.0
+    beda = {**sama, ("n", "y"): [0.0] * 60}
+    h = ringkas._uji_interaksi(beda, ["x", "y"])[0]
+    assert h["selisih_1"] == 0.0 and h["selisih_2"] == 0.5 and h["p_holm"] < 0.01
+
+
+def test_penilaian_manual(tmp_path):
+    cfg = {"penilaian_manual": 4, "seed": 1, "dir_hasil": tmp_path}
+    rinci = [{"model": m, "kondisi": k, "qid": str(i), "pertanyaan": "p", "acuan": "a", "jawaban": f"j{i}", "f1": i / 4}
+             for m in ("m1", "m2") for k in ("tanpa_rag", "x", "y") for i in range(5)]
+    assert "0 dari 4" in penilaian.jalankan(cfg, rinci)[1]
+    for nama, pemisah in (("penilai_1", ","), ("penilai_2", ";")):
+        path = tmp_path / "penilaian" / f"{nama}.csv"
+        teks = path.read_text(encoding="utf-8-sig")
+        assert "m1" not in teks and "m2" not in teks
+        baris = list(csv.DictReader(teks.splitlines()))
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, list(baris[0]), delimiter=pemisah)
+            w.writeheader()
+            w.writerows({**b, "benar": "1" if b["jawaban_llm"] > "j1" else "0"} for b in baris)
+    assert "Sepakat 100.0%" in penilaian.jalankan(cfg, rinci)[1]
+    with pytest.raises(Galat, match="tidak cocok"):
+        penilaian.jalankan(cfg, [{**b, "jawaban": "baru"} for b in rinci])
 
 
 class OllamaPalsu(BaseHTTPRequestHandler):
@@ -285,6 +348,39 @@ def test_cari_beberapa_putaran(cfg, monkeypatch):
     assert urutan == ["x", "y", "y", "x", "y"]
     cfg["pencarian"]["top_k"] = 1
     with pytest.raises(Galat, match="Pengaturan berubah"):
+        cari.jalankan(cfg)
+
+
+def test_ef_search_lain_sampai_ringkasan(cfg, monkeypatch):
+    class Tiruan(basisdata.Faiss):
+        ef = 64
+
+        def atur_ef(self, ef):
+            self.ef = ef
+
+        def cari(self, v, k):
+            hasil = super().cari(v, k)
+            return hasil if self.ef == 64 else hasil[::-1][:1]
+
+    monkeypatch.setattr(basisdata, "KELAS", {"faiss": basisdata.Faiss, "x": Tiruan})
+    cfg["pencarian"] |= {"database": ["faiss", "x"], "hnsw": {"ef_search": 64}, "ef_search_lain": [8],
+                         "pemanasan": 1, "ulangan": 2, "putaran": 2}
+    cfg |= {"batas_setara": 0.03, "penilaian_manual": 2}
+    cfg["jawaban"]["instruksi"] = "sama"
+    embedding.jalankan(cfg)
+    cari.jalankan(cfg)
+    u = json.loads((cfg["dir_hasil"] / "pencarian" / "x@8.json").read_text(encoding="utf-8"))
+    assert u["recall_eksak"] == 0.5
+    assert json.loads((cfg["dir_hasil"] / "pencarian" / "x.json").read_text(encoding="utf-8"))["recall_eksak"] == 1.0
+    jawab.jalankan(cfg)
+    # 3 tanpa RAG + 3 dipakai bersama faiss dan x + 3 dari x@8 + 1 pemanasan
+    assert OllamaPalsu.chat == 10
+    ringkas.jalankan(cfg)
+    teks = (cfg["dir_hasil"] / "ringkasan.md").read_text(encoding="utf-8")
+    assert "ef_search lain" in teks and "| ef_search | m | x@8 | x |" in teks
+    assert "Penilaian manual" in teks
+    cfg["pencarian"]["ef_search_lain"] = [1]
+    with pytest.raises(Galat, match="minimal sebesar top_k"):
         cari.jalankan(cfg)
 
 

@@ -7,7 +7,7 @@ import time
 from . import host, ollama
 from .data import muat
 from .metrik import TIDAK_TAHU
-from .util import Galat, baca_jsonl, sidik, tulis_json
+from .util import Galat, baca_jsonl, kondisi_rag, sidik, tulis_json
 
 SISTEM_RAG = (
     "Kamu menjawab pertanyaan hanya berdasarkan konteks yang diberikan. "
@@ -19,14 +19,29 @@ SISTEM_TANPA_RAG = (
     "Jawab sesingkat mungkin dalam bahasa Indonesia: cukup nama, angka, tanggal, atau frasa pendek, tanpa penjelasan. "
     f"Jika kamu tidak tahu, tulis {TIDAK_TAHU}."
 )
+# Dipakai di semua kondisi bila `instruksi: sama`, supaya yang berbeda hanya ada atau tidaknya konteks.
+SISTEM_SAMA = (
+    "Kamu menjawab pertanyaan. "
+    "Jawab sesingkat mungkin dalam bahasa Indonesia: cukup nama, angka, tanggal, atau frasa pendek, tanpa penjelasan. "
+    f"Jika kamu tidak tahu jawabannya, tulis {TIDAK_TAHU}."
+)
+SISTEM = {"berbeda": (SISTEM_TANPA_RAG, SISTEM_RAG), "sama": (SISTEM_SAMA, SISTEM_SAMA)}
 
 
-def pesan(pertanyaan, konteks):
+def instruksi(cfg):
+    pilihan = cfg["jawaban"].get("instruksi", "berbeda")
+    if pilihan not in SISTEM:
+        raise Galat(f"jawaban.instruksi harus salah satu dari {list(SISTEM)}")
+    return pilihan
+
+
+def pesan(pertanyaan, konteks, jenis="berbeda"):
+    tanpa_rag, rag = SISTEM[jenis]
     if konteks is None:
-        return [{"role": "system", "content": SISTEM_TANPA_RAG},
+        return [{"role": "system", "content": tanpa_rag},
                 {"role": "user", "content": f"Pertanyaan: {pertanyaan}\nJawaban singkat:"}]
     isi = "\n\n".join(f"[{i}] {t}" for i, t in enumerate(konteks, 1))
-    return [{"role": "system", "content": SISTEM_RAG},
+    return [{"role": "system", "content": rag},
             {"role": "user", "content": f"Konteks:\n{isi}\n\nPertanyaan: {pertanyaan}\nJawaban singkat:"}]
 
 
@@ -46,7 +61,7 @@ def daftar_tugas(cfg, pertanyaan):
     if cfg["jawaban"]["tanpa_rag"]:
         for q in pertanyaan:
             tugas[kunci_konteks(q["qid"], None)] = (q, None)
-    for db in cfg["pencarian"]["database"]:
+    for db in kondisi_rag(cfg):
         path = cfg["dir_hasil"] / "pencarian" / f"{db}.jsonl"
         if not path.exists():
             raise Galat(f"Hasil pencarian {db} belum ada. Jalankan tahap cari dulu.")
@@ -68,7 +83,9 @@ def opsi_model(cfg):
 
 def pengaturan(cfg, model):
     """Semua hal yang membuat hasil lama tidak boleh dicampur dengan hasil baru bila berubah."""
-    return {"model": model, "opsi": opsi_model(cfg), "prompt": sidik([pesan("?", None), pesan("?", ["a", "b"])]),
+    jenis = instruksi(cfg)
+    return {"model": model, "opsi": opsi_model(cfg),
+            "prompt": sidik([pesan("?", None, jenis), pesan("?", ["a", "b"], jenis)]),
             "ollama": ollama.versi(), "digest": ollama.model_terpasang()[model]["digest"],
             "program": os.environ.get("RAGABL_TAG", "")}
 
@@ -79,7 +96,7 @@ def muat_model(cfg, model):
     keadaan = host.minta("longgar")
     t = time.perf_counter()
     # Panggilan pemanasan: waktu memuat model tidak tercampur ke jawaban pertama.
-    ollama.chat(model, pesan("Apa ibu kota Indonesia?", None), opsi_model(cfg))
+    ollama.chat(model, pesan("Apa ibu kota Indonesia?", None, instruksi(cfg)), opsi_model(cfg))
     detik_muat = time.perf_counter() - t
     aktif = ollama.model_aktif()[0]
     return {
@@ -92,9 +109,9 @@ def muat_model(cfg, model):
     }
 
 
-def tanya(model, q, isi, opsi):
+def tanya(model, q, isi, opsi, jenis):
     t = time.perf_counter()
-    r = ollama.chat(model, pesan(q["pertanyaan"], isi), opsi)
+    r = ollama.chat(model, pesan(q["pertanyaan"], isi, jenis), opsi)
     return {
         "qid": q["qid"], "rag": isi is not None, "jawaban": r["message"]["content"].strip(),
         "berhenti": r.get("done_reason"), "detik": time.perf_counter() - t,
@@ -128,7 +145,7 @@ def jalankan(cfg):
         with open(path, "a", encoding="utf-8", newline="\n") as f:
             for i, (kunci, q, chunk) in enumerate(sisa, 1):
                 isi = None if chunk is None else [teks[c] for c in chunk]
-                f.write(json.dumps({"kunci": kunci, **tanya(model, q, isi, opsi)}, ensure_ascii=False) + "\n")
+                f.write(json.dumps({"kunci": kunci, **tanya(model, q, isi, opsi, instruksi(cfg))}, ensure_ascii=False) + "\n")
                 f.flush()
                 if i % 10 == 0 or i == len(sisa):
                     print(f"[{model}] {i}/{len(sisa)}", flush=True)

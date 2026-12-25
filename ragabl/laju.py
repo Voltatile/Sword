@@ -5,7 +5,7 @@ sehingga suhu laptop dan giliran bisa menguntungkan salah satu model.
 """
 from . import host, ollama
 from .data import muat
-from .jawab import muat_model, nama_berkas, opsi_model, pengaturan, tanya
+from .jawab import instruksi, muat_model, nama_berkas, opsi_model, pengaturan, tanya
 from .util import Galat, baca_jsonl, baca_ukuran, sidik, tulis_json, urutan_putaran
 
 
@@ -35,7 +35,7 @@ def jalankan(cfg):
                 print(f"[putaran {p}] {m} sudah diukur", flush=True)
                 continue
             info = muat_model(cfg, m)
-            baris = [tanya(m, q, isi, opsi) for q, isi in soal]
+            baris = [tanya(m, q, isi, opsi, instruksi(cfg)) for q, isi in soal]
             tulis_json(path, {"pengaturan": atur, "model": m, "putaran": p, "giliran": giliran, **info,
                               "ram_bebas_akhir_gb": host.minta("ram_bebas"), "baris": baris})
             print(f"[putaran {p}] {m} {token_per_detik(baris, 'tulis'):.1f} token/detik", flush=True)

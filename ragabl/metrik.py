@@ -3,6 +3,7 @@ import re
 import string
 import unicodedata
 from collections import Counter
+from statistics import NormalDist
 
 import numpy as np
 
@@ -43,6 +44,27 @@ def uji_permutasi(a, b, ulangan=10000, seed=0):
     tanda = np.random.default_rng(seed).choice([-1, 1], size=(ulangan, len(d)))
     acak = np.abs((tanda * d).mean(axis=1))
     return float((np.sum(acak >= abs(d.mean()) - 1e-12) + 1) / (ulangan + 1))
+
+
+def uji_setara(a, b, batas):
+    """TOST berpasangan: p kecil berarti selisih rata-rata terbukti di dalam ±batas. Juga selang 90%."""
+    d = np.asarray(a, float) - np.asarray(b, float)
+    rata, galat = float(d.mean()), float(d.std(ddof=1) / np.sqrt(len(d)))
+    if not galat:
+        return (0.0 if abs(rata) < batas else 1.0), (rata, rata)
+    # Pendekatan normal; memadai untuk ratusan pertanyaan ke atas.
+    z = NormalDist()
+    p = 1 - z.cdf((batas - abs(rata)) / galat)
+    lebar = z.inv_cdf(0.95) * galat
+    return p, (rata - lebar, rata + lebar)
+
+
+def kappa(a, b):
+    """Kappa Cohen untuk dua penilai. None bila keduanya memberi satu nilai yang sama untuk semua jawaban."""
+    n = len(a)
+    sepakat = sum(x == y for x, y in zip(a, b)) / n
+    kebetulan = sum(a.count(k) * b.count(k) for k in set(a) | set(b)) / n**2
+    return None if kebetulan == 1 else (sepakat - kebetulan) / (1 - kebetulan)
 
 
 def holm(daftar_p):

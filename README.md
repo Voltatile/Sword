@@ -52,6 +52,13 @@ Saat pertama dijalankan, program membangun satu image kecil berisi Python dan li
 
 Lihat perkiraan waktu di hasil uji coba sebelum menjalankan `utama.yaml`.
 
+Untuk eksperimen artikel, ganti config-nya. Baca dulu bagian [Eksperimen untuk artikel](#eksperimen-untuk-artikel).
+
+```powershell
+.venv\Scripts\python -m ragabl semua --config config/artikel_coba.yaml   # 30 pertanyaan
+.venv\Scripts\python -m ragabl semua --config config/artikel.yaml        # 2.000 pertanyaan
+```
+
 Setiap tahap juga bisa dijalankan sendiri, dengan urutan `data`, `embed`, `cari`, `jawab`, `laju`, `ringkas`. Tahap `embed`, `cari`, `jawab`, dan `laju` melanjutkan dari posisi terakhir kalau terputus: jalankan lagi perintah yang sama.
 
 ## Cara kerjanya
@@ -62,6 +69,20 @@ Setiap tahap juga bisa dijalankan sendiri, dengan urutan `data`, `embed`, `cari`
 4. **`jawab`** berjalan saat semua database mati. Tiap LLM menjawab memakai chunk yang sudah disimpan. Kalau dua database menemukan chunk yang sama dengan urutan yang sama, jawabannya dibuat sekali dan dipakai bersama.
 5. **`laju`** mengukur kecepatan LLM dalam empat putaran. Tiap model mendapat setiap giliran tepat sekali, supaya suhu laptop dan giliran tidak menguntungkan salah satu model.
 6. **`ringkas`** membuat tabel di `hasil/<nama>/`.
+
+## Eksperimen untuk artikel
+
+`config/artikel.yaml` memakai rancangan yang sama dengan `utama.yaml`, dengan perbedaan berikut. Config lama tetap memberi data dan instruksi yang sama seperti sebelumnya.
+
+| Setelan | Arti |
+|---|---|
+| `pertanyaan_dari: train` | Pertanyaan diambil dari TyDiQA *train*, jadi tidak ada yang sama dengan `utama.yaml`. Tidak ada model yang dilatih di sini |
+| `instruksi: sama` | Kalimat instruksi sama persis dengan dan tanpa konteks, jadi yang berbeda hanya konteksnya |
+| `ef_search_lain: [8, 16]` | Tiap database dicari lagi pada indeks yang sama dengan recall lebih rendah. LLM juga menjawab memakai hasilnya |
+| `batas_setara: 0.03` | Batas selisih F1 untuk uji kesetaraan. Tetapkan sebelum menjalankan, jangan diubah setelah melihat hasil |
+| `penilaian_manual: 200` | Jumlah jawaban untuk dinilai dua orang |
+
+Setelah tahap `ringkas`, folder `penilaian/` berisi `penilai_1.csv` dan `penilai_2.csv`. Tiap penilai mengisi kolom `benar` di berkasnya sendiri dengan 1 atau 0, tanpa berdiskusi dan tanpa membuka `kunci.json`, yang berisi nama modelnya. Jalankan lagi `ringkas` untuk menghitung kesepakatan dan kappa.
 
 ## Lingkungan pengujian
 
@@ -92,6 +113,10 @@ Setiap tahap juga bisa dijalankan sendiri, dengan urutan `data`, `embed`, `cari`
 | `lingkungan.json` | Versi dan spesifikasi semua yang dipakai |
 | `ollama.log` | Catatan server Ollama selama pengujian |
 | `uji_statistik.csv` | Uji permutasi berpasangan dengan koreksi Holm |
+| `pencarian_ef.csv` | Recall dan latensi pada `ef_search_lain` |
+| `uji_interaksi.csv` | Apakah pengaruh database berbeda antar LLM |
+| `uji_setara.csv` | Uji kesetaraan F1 (TOST) dengan koreksi Holm |
+| `penilaian/` | Lembar penilaian manual |
 | `jawaban.csv` | Setiap jawaban, untuk dibaca dan diperiksa manual |
 
 ## Yang perlu diingat saat membaca hasil

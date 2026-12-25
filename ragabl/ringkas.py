@@ -9,8 +9,9 @@ import numpy as np
 from .data import muat
 from .jawab import kunci_konteks, nama_berkas
 from .laju import token_per_detik
-from .metrik import holm, nilai, selang_bootstrap, uji_permutasi
-from .util import Galat, baca_jsonl, tulis_teks
+from .metrik import holm, nilai, selang_bootstrap, uji_permutasi, uji_setara
+from . import penilaian
+from .util import Galat, baca_jsonl, kondisi_rag, tulis_teks
 
 TANPA = "tanpa_rag"
 
@@ -36,17 +37,24 @@ def jalankan(cfg):
     _, pertanyaan = muat(cfg)
     dh = cfg["dir_hasil"]
     db_dipakai = cfg["pencarian"]["database"]
+    semua_rag = kondisi_rag(cfg)
     cari = {}
-    tabel_db = []
-    for db in db_dipakai:
+    tabel_db, tabel_ef = [], []
+    for db in semua_rag:
         if not (dh / "pencarian" / f"{db}.json").exists():
             raise Galat(f"Hasil pencarian {db} belum ada.")
         cari[db] = {b["qid"]: b for b in baca_jsonl(dh / "pencarian" / f"{db}.jsonl")}
         u = json.loads((dh / "pencarian" / f"{db}.json").read_text(encoding="utf-8"))
+        if db not in db_dipakai:
+            nama, ef = db.split("@")
+            tabel_ef.append({"database": nama, "ef_search": int(ef),
+                             **{k: u[k] for k in ("recall_eksak", "hit", "mrr", "p50_ms", "p50_min-maks", "p95_ms")}})
+            continue
         tabel_db.append({k: u[k] for k in ("database", "recall_eksak", "hit", "mrr", "p50_ms", "p50_min-maks", "p95_ms", "detik_isi",
                                            "detik_indeks", "indeks_min-maks", "ram_mb", "ram_puncak_mb")})
 
-    kondisi = ([TANPA] if cfg["jawaban"]["tanpa_rag"] else []) + db_dipakai
+    utama = ([TANPA] if cfg["jawaban"]["tanpa_rag"] else []) + db_dipakai
+    kondisi = utama + [k for k in semua_rag if k not in db_dipakai]
     rinci, tabel_mutu, tabel_laju, putaran, catatan, skor = [], [], [], [], [], {}
     for model in cfg["jawaban"]["model"]:
         path = dh / "jawaban" / f"{nama_berkas(model)}.jsonl"
@@ -110,10 +118,14 @@ def jalankan(cfg):
     bagian = [f"# Ringkasan {cfg['nama']}", f"{len(pertanyaan)} pertanyaan, top-{cfg['pencarian']['top_k']}.",
               "## Pencarian per database", _tabel(tabel_db)]
     _csv(dh / "pencarian.csv", tabel_db)
+    if tabel_ef:
+        _csv(dh / "pencarian_ef.csv", tabel_ef)
+        bagian += ["## Pencarian dengan ef_search lain", _tabel(tabel_ef)]
     if tabel_mutu:
         _csv(dh / "jawaban.csv", rinci)
         _csv(dh / "mutu.csv", tabel_mutu)
-        uji = _uji(skor, _kelompok(kondisi, cari, pertanyaan))
+        kelompok = _kelompok(utama, cari, pertanyaan)
+        uji = _uji(skor, kelompok)
         bagian += ["## Mutu jawaban", _tabel(tabel_mutu)]
         if tabel_laju:
             _csv(dh / "kecepatan.csv", tabel_laju)
@@ -122,6 +134,21 @@ def jalankan(cfg):
         if uji:
             _csv(dh / "uji_statistik.csv", uji)
             bagian += ["## Uji permutasi berpasangan (F1, koreksi Holm)", _tabel(uji)]
+        interaksi = _uji_interaksi(skor, [k for k in kelompok if k != TANPA])
+        if interaksi:
+            _csv(dh / "uji_interaksi.csv", interaksi)
+            bagian += ["## Interaksi LLM × database",
+                       "Apakah selisih F1 antar database berbeda dari satu LLM ke LLM lain? "
+                       "Uji permutasi berpasangan, koreksi Holm.", _tabel(interaksi)]
+        batas = cfg.get("batas_setara")
+        if batas:
+            setara = _uji_setara(skor, kelompok, [k for k in semua_rag if k not in db_dipakai], batas)
+            if setara:
+                _csv(dh / "uji_setara.csv", setara)
+                bagian += [f"## Uji kesetaraan F1 (TOST, batas ±{batas})",
+                           "`setara` = ya berarti selisihnya terbukti lebih kecil dari batas (p Holm < 0,05). "
+                           "`tidak` berarti belum terbukti, bukan terbukti berbeda.", _tabel(setara)]
+        bagian += penilaian.jalankan(cfg, rinci)
         if len(pertanyaan) < 100:
             bagian.append(f"> Dengan {len(pertanyaan)} pertanyaan, angka mutu hanya untuk mengecek "
                           "bahwa alurnya berjalan, bukan untuk menyimpulkan model mana yang lebih baik.")
@@ -188,4 +215,44 @@ def _uji(skor, kelompok):
         hasil += [{"jenis": jenis, "A": nama(a), "B": nama(b),
                    "selisih_f1": float(np.mean(skor[a]) - np.mean(skor[b])), "p": x, "p_holm": h}
                   for (a, b), x, h in zip(pasangan, p, holm(p))]
+    return hasil
+
+
+def _uji_interaksi(skor, database):
+    """Selisih dari selisih: (A - B) pada satu LLM dibandingkan dengan (A - B) pada LLM lain."""
+    model = list(dict.fromkeys(m for m, _ in skor))
+    hasil = []
+    for a, b in itertools.combinations(database, 2):
+        for m, n in itertools.combinations(model, 2):
+            pada_m, pada_n = (np.subtract(skor[x, a], skor[x, b]) for x in (m, n))
+            hasil.append({"database": f"{a} - {b}", "LLM 1": m, "LLM 2": n, "selisih_1": float(pada_m.mean()),
+                          "selisih_2": float(pada_n.mean()), "p": uji_permutasi(pada_m, pada_n)})
+    for h, x in zip(hasil, holm([h["p"] for h in hasil])):
+        h["p_holm"] = x
+    return hasil
+
+
+def _uji_setara(skor, kelompok, ef_lain, batas):
+    """Antar database pada setelan utama, lalu tiap ef_search lain terhadap database yang sama di setelan utama.
+
+    Keduanya menjawab pertanyaan berbeda, jadi koreksi Holm dihitung terpisah.
+    """
+    model = list(dict.fromkeys(m for m, _ in skor))
+    keluarga = {
+        "antar database": list(itertools.combinations([k for k in kelompok if k != TANPA], 2)),
+        "ef_search": [(k, k.split("@")[0]) for k in ef_lain],
+    }
+    hasil = []
+    for jenis, pasangan in keluarga.items():
+        baris = []
+        for m in model:
+            for a, b in pasangan:
+                p, (bawah, atas) = uji_setara(skor[m, a], skor[m, b], batas)
+                baris.append({"jenis": jenis, "model": m, "A": kelompok.get(a, a), "B": kelompok.get(b, b),
+                              "selisih_f1": float(np.mean(skor[m, a]) - np.mean(skor[m, b])),
+                              "selang_90%": f"{bawah:+.3f} s.d. {atas:+.3f}", "p": p})
+        for b, x in zip(baris, holm([b["p"] for b in baris])):
+            b["p_holm"] = x
+            b["setara"] = "ya" if x < 0.05 else "tidak"
+        hasil += baris
     return hasil

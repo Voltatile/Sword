@@ -26,6 +26,13 @@ def sidik(objek):
     return hashlib.sha256(teks.encode("utf-8")).hexdigest()[:16]
 
 
+def kondisi_rag(cfg):
+    """Semua sumber konteks: tiap database, lalu tiap database dengan ef_search lain, misalnya "qdrant@16"."""
+    p = cfg["pencarian"]
+    # FAISS di sini pencarian eksak, jadi tidak punya ef_search.
+    return p["database"] + [f"{db}@{ef}" for db in p["database"] if db != "faiss" for ef in p.get("ef_search_lain", [])]
+
+
 def urutan_putaran(n, putaran):
     """Urutan n hal yang diuji di tiap putaran (rancangan Williams).
 

@@ -7,10 +7,11 @@ import numpy as np
 from . import basisdata, host
 from .data import muat
 from .embedding import kunci_vektor, muat_vektor
-from .util import baca_ukuran, tulis_json, tulis_jsonl, urutan_putaran
+from .util import Galat, baca_ukuran, tulis_json, tulis_jsonl, urutan_putaran
 
 # Angka yang dirata-ratakan antar putaran.
-UKURAN = ("recall_eksak", "hit", "mrr", "p50_ms", "p95_ms", "detik_isi", "detik_indeks",
+UKURAN_CARI = ("recall_eksak", "hit", "mrr", "p50_ms", "p95_ms")
+UKURAN = (*UKURAN_CARI, "detik_isi", "detik_indeks",
           "ram_kosong_mb", "ram_mb", "ram_puncak_mb")
 
 
@@ -21,6 +22,10 @@ def jalankan(cfg):
     keluar = cfg["dir_hasil"] / "pencarian"
     atur = {"vektor": kunci_vektor(cfg), "semua_database": p["database"], "program": os.environ.get("RAGABL_TAG", ""),
             **{k: p[k] for k in ("top_k", "hnsw", "pemanasan", "ulangan")}}
+    if p.get("ef_search_lain"):
+        if min(p["ef_search_lain"]) < p["top_k"] or p["hnsw"]["ef_search"] in p["ef_search_lain"]:
+            raise Galat("ef_search_lain minimal sebesar top_k dan tidak boleh memuat ef_search utama.")
+        atur["ef_search_lain"] = p["ef_search_lain"]
 
     # Acuan eksak selalu dihitung, walau faiss tidak dipilih di config.
     acuan = basisdata.Faiss(vk.shape[1], p["hnsw"])
@@ -45,9 +50,9 @@ def jalankan(cfg):
             if kelas.layanan:
                 host.minta("matikan")
 
-            baris = _nilai(korpus, pertanyaan, temuan, eksak, ukuran.pop("latensi_per_pertanyaan"))
-            for nilai, kolom in (("recall_eksak", "recall_eksak"), ("hit", "hit"), ("mrr", "rr")):
-                ukuran[nilai] = float(np.mean([b[kolom] for b in baris]))
+            baris = _lengkapi(ukuran, korpus, pertanyaan, temuan, eksak)
+            for lain in ukuran.get("ef_lain", {}).values():
+                lain["baris"] = _lengkapi(lain, korpus, pertanyaan, lain.pop("temuan"), eksak)
             tulis_json(path, {"pengaturan": atur, "database": nama, "putaran": r, "giliran": giliran,
                               "jumlah_chunk": len(vk), "dimensi": vk.shape[1], "sebelum_dinyalakan": keadaan,
                               **ukuran, "baris": baris})
@@ -59,7 +64,19 @@ def jalankan(cfg):
         ukur = [baca_ukuran(keluar / "putaran" / f"{r}-{nama}.json", atur) for r in range(1, p["putaran"] + 1)]
         # LLM menjawab memakai chunk dari putaran pertama.
         tulis_jsonl(keluar / f"{nama}.jsonl", ukur[0]["baris"])
-        tulis_json(keluar / f"{nama}.json", _gabung(nama, ukur))
+        tulis_json(keluar / f"{nama}.json", _gabung(nama, ukur, UKURAN))
+        for ef in ukur[0].get("ef_lain", {}):
+            lain = [u["ef_lain"][ef] for u in ukur]
+            tulis_jsonl(keluar / f"{nama}@{ef}.jsonl", lain[0]["baris"])
+            tulis_json(keluar / f"{nama}@{ef}.json", _gabung(f"{nama}@{ef}", lain, UKURAN_CARI))
+
+
+def _lengkapi(ukuran, korpus, pertanyaan, temuan, eksak):
+    """Tambahkan recall, hit, dan MRR ke `ukuran`, lalu kembalikan rincian per pertanyaan."""
+    baris = _nilai(korpus, pertanyaan, temuan, eksak, ukuran.pop("latensi_per_pertanyaan"))
+    for nilai, kolom in (("recall_eksak", "recall_eksak"), ("hit", "hit"), ("mrr", "rr")):
+        ukuran[nilai] = float(np.mean([b[kolom] for b in baris]))
+    return baris
 
 
 def _nilai(korpus, pertanyaan, temuan, eksak, latensi):
@@ -77,11 +94,12 @@ def _nilai(korpus, pertanyaan, temuan, eksak, latensi):
     return baris
 
 
-def _gabung(nama, ukur):
+def _gabung(nama, ukur, kolom):
     def rentang(k):
         return f"{min(u[k] for u in ukur):.2f}-{max(u[k] for u in ukur):.2f}"
-    return {"database": nama, "putaran": len(ukur), **{k: float(np.mean([u[k] for u in ukur])) for k in UKURAN},
-            "p50_min-maks": rentang("p50_ms"), "indeks_min-maks": rentang("detik_indeks")}
+    return {"database": nama, "putaran": len(ukur), **{k: float(np.mean([u[k] for u in ukur])) for k in kolom},
+            "p50_min-maks": rentang("p50_ms"),
+            **({"indeks_min-maks": rentang("detik_indeks")} if "detik_indeks" in kolom else {})}
 
 
 def _uji(kelas, vk, vp, p):
@@ -99,22 +117,35 @@ def _uji(kelas, vk, vp, p):
         if hasattr(db, "pakai_indeks") and not db.pakai_indeks(vp[0], p["top_k"]):
             raise RuntimeError("Database tidak memakai indeks HNSW untuk pencarian")
 
-        for v in vp[:p["pemanasan"]]:
-            db.cari(v, p["top_k"])
-        waktu = np.empty((p["ulangan"], len(vp)))
-        for u_ke in range(p["ulangan"]):
-            temuan = []
-            for j, v in enumerate(vp):
-                t = time.perf_counter()
-                temuan.append(db.cari(v, p["top_k"]))
-                waktu[u_ke, j] = (time.perf_counter() - t) * 1000
-        u["p50_ms"], u["p95_ms"] = (float(x) for x in np.percentile(waktu, [50, 95]))
-        u["latensi_per_pertanyaan"] = np.median(waktu, axis=0).round(3).tolist()
+        latensi, temuan = _ukur_pencarian(db, vp, p)
+        u |= latensi
         u["ram_mb"] = host.minta("ram", db=kelas.layanan) if kelas.layanan else u["ram_puncak_mb"]
         u["ram_puncak_mb"] = max(u["ram_puncak_mb"], u["ram_mb"])
+        # Setelah semua ukuran utama selesai, supaya angkanya tidak terpengaruh.
+        if p.get("ef_search_lain") and hasattr(db, "atur_ef"):
+            u["ef_lain"] = {}
+            for ef in p["ef_search_lain"]:
+                db.atur_ef(ef)
+                latensi, temuan_ef = _ukur_pencarian(db, vp, p)
+                # Kunci berupa teks karena disimpan sebagai JSON.
+                u["ef_lain"][str(ef)] = {**latensi, "temuan": temuan_ef}
         return u, temuan
     finally:
         db.tutup()
+
+
+def _ukur_pencarian(db, vp, p):
+    for v in vp[:p["pemanasan"]]:
+        db.cari(v, p["top_k"])
+    waktu = np.empty((p["ulangan"], len(vp)))
+    for ke in range(p["ulangan"]):
+        temuan = []
+        for j, v in enumerate(vp):
+            t = time.perf_counter()
+            temuan.append(db.cari(v, p["top_k"]))
+            waktu[ke, j] = (time.perf_counter() - t) * 1000
+    p50, p95 = (float(x) for x in np.percentile(waktu, [50, 95]))
+    return {"p50_ms": p50, "p95_ms": p95, "latensi_per_pertanyaan": np.median(waktu, axis=0).round(3).tolist()}, temuan
 
 
 def _isi_dan_indeks(db, vk):

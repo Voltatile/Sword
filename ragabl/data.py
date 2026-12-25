@@ -11,6 +11,7 @@ import unicodedata
 
 import requests
 
+from .metrik import normal
 from .util import Galat, baca_jsonl, sidik, tulis_json, tulis_jsonl
 
 TYDIQA = "https://huggingface.co/datasets/khalidalt/tydiqa-goldp/resolve/main/{0}/indonesian-{0}.jsonl"
@@ -70,14 +71,23 @@ def susun(tydi_train, tydi_dev, miracl, seed, d):
     for b in tydi_train if d["tydiqa_train"] else []:
         chunk_dari(rapikan(b["passage_text"]))
 
+    if d.get("pertanyaan_dari", "dev") == "train":
+        # Pertanyaan yang tidak pernah dipakai di eksperimen sebelumnya, yang mengambil semuanya dari dev.
+        sudah = {_kunci_tanya(b) for b in tydi_dev}
+        sumber = [b for b in tydi_train if _kunci_tanya(b) not in sudah]
+    else:
+        sumber = tydi_dev
+
     layak = []
-    for b in tydi_dev:
+    for b in sumber:
         jawaban = list(dict.fromkeys(rapikan(a["text"]) for a in b["answers"]))
         # Chunk emas = potongan passage benar yang memang memuat jawabannya.
         emas = [i for i, c in chunk_dari(rapikan(b["passage_text"])) if any(j in c for j in jawaban)]
         if emas:
             layak.append({"qid": str(b["id"]), "pertanyaan": rapikan(b["question_text"]),
                           "jawaban": jawaban, "chunk_emas": emas})
+    if d.get("pertanyaan_dari", "dev") == "train":
+        layak = _satukan_kembar(layak)
     if len(layak) < d["jumlah_pertanyaan"]:
         raise Galat(f"Hanya ada {len(layak)} pertanyaan layak, diminta {d['jumlah_pertanyaan']}")
     pertanyaan = rng.sample(layak, d["jumlah_pertanyaan"])
@@ -100,6 +110,20 @@ def susun(tydi_train, tydi_dev, miracl, seed, d):
     if len(korpus) < d["ukuran_korpus"]:
         raise Galat(f"Passage MIRACL kurang: korpus baru {len(korpus)} chunk. Tambah berkas_miracl.")
     return korpus, pertanyaan
+
+
+def _kunci_tanya(b):
+    return normal(b["question_text"])
+
+
+def _satukan_kembar(layak):
+    """Pertanyaan yang sama dengan passage berbeda menjadi satu, dengan semua jawaban dan chunk emasnya."""
+    unik = {}
+    for q in layak:
+        lama = unik.setdefault(normal(q["pertanyaan"]), {**q, "jawaban": [], "chunk_emas": []})
+        for k in ("jawaban", "chunk_emas"):
+            lama[k] += [x for x in q[k] if x not in lama[k]]
+    return list(unik.values())
 
 
 def _judul(b):

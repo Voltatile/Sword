@@ -2,6 +2,7 @@
 
     isi(vektor)           masukkan semua vektor (id = nomor baris)
     bangun_indeks()       bangun HNSW sampai benar-benar selesai
+    atur_ef(ef)           ganti ef_search tanpa membangun ulang indeks (tidak ada di FAISS)
     cari(vektor, k)       daftar (id, skor) dari yang paling mirip
 
 Vektor sudah dinormalkan, jadi semua database memakai inner product
@@ -75,6 +76,9 @@ class Qdrant:
                 raise TimeoutError(f"Indeks Qdrant belum selesai: {info.indexed_vectors_count}/{self.n}")
             time.sleep(0.2)
 
+    def atur_ef(self, ef):
+        self.ef = ef
+
     def cari(self, v, k):
         r = self.k.query_points(NAMA, query=v.tolist(), limit=k, with_payload=False,
                                 search_params=self.m.SearchParams(hnsw_ef=self.ef))
@@ -111,9 +115,12 @@ class PgVector:
         self.k.execute(f"CREATE INDEX ON {NAMA} USING hnsw (v vector_ip_ops) "
                        f"WITH (m = {int(h['m'])}, ef_construction = {int(h['ef_construction'])})")
         self.k.execute(f"ANALYZE {NAMA}")
-        self.k.execute(f"SET hnsw.ef_search = {int(h['ef_search'])}")
+        self.atur_ef(h["ef_search"])
         # Pada korpus kecil, Postgres bisa memilih membaca seluruh tabel (pencarian eksak).
         self.k.execute("SET enable_seqscan = off")
+
+    def atur_ef(self, ef):
+        self.k.execute(f"SET hnsw.ef_search = {int(ef)}")
 
     def cari(self, v, k):
         r = self.k.execute(f"SELECT id, -(v <#> %s) FROM {NAMA} ORDER BY v <#> %s LIMIT %s", (v, v, k)).fetchall()
@@ -133,6 +140,7 @@ class Milvus:
     def __init__(self, dim, hnsw):
         from pymilvus import DataType, MilvusClient
         self.hnsw = hnsw
+        self.ef = hnsw["ef_search"]
         self.k = MilvusClient("http://milvus:19530", timeout=600)
         skema = MilvusClient.create_schema(auto_id=False)
         skema.add_field("id", DataType.INT64, is_primary=True)
@@ -180,9 +188,12 @@ class Milvus:
                 raise TimeoutError(f"{apa} Milvus belum selesai setelah {batas} detik")
             time.sleep(0.2)
 
+    def atur_ef(self, ef):
+        self.ef = ef
+
     def cari(self, v, k):
         r = self.k.search(NAMA, [v], anns_field="v", limit=k,
-                          search_params={"metric_type": "IP", "params": {"ef": self.hnsw["ef_search"]}})
+                          search_params={"metric_type": "IP", "params": {"ef": self.ef}})
         return [(int(h["id"]), float(h["distance"])) for h in r[0]]
 
     def tutup(self):

@@ -9,6 +9,8 @@ import time
 from .util import AKAR, Galat
 
 DATABASE = ["qdrant", "pgvector", "milvus"]
+# Folder data tiap database di dalam kontainernya.
+FOLDER_DATA = {"qdrant": "/qdrant/storage", "pgvector": "/var/lib/postgresql", "milvus": "/var/lib/milvus"}
 SEMUA_PROFIL = [x for p in [*DATABASE, "program"] for x in ("--profile", p)]
 
 
@@ -110,6 +112,21 @@ def urai_ram(teks):
         return None
     kali = {"B": 1 / 2**20, "KiB": 1 / 2**10, "MiB": 1, "GiB": 2**10, "TiB": 2**20}
     return round(float(cocok[1]) * kali[cocok[2]], 1)
+
+
+def disk(nama):
+    """Ukuran folder data sebuah database dalam MB, beserta rincian subfoldernya. None bila tidak terbaca."""
+    folder = FOLDER_DATA[nama]
+    # Tidak diperiksa: `du` juga gagal kalau ada berkas sementara yang terhapus saat dihitung.
+    teks = compose("exec", "-T", nama, "du", "-k", "-d", "4", folder, periksa=False)
+    ukuran = {}
+    for b in teks.splitlines():
+        kb, _, path = b.partition("\t")
+        if kb.isdigit():
+            ukuran[path.strip()] = round(int(kb) / 1024, 1)
+    if folder not in ukuran:
+        return None
+    return {"mb": ukuran.pop(folder), "rincian": {k[len(folder) + 1:]: v for k, v in ukuran.items()}}
 
 
 class PemantauRam:

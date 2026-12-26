@@ -14,6 +14,7 @@ from . import penilaian
 from .util import Galat, baca_jsonl, kondisi_rag, tulis_teks
 
 TANPA = "tanpa_rag"
+DISK = ("disk_kosong_mb", "disk_mb")
 AMBANG_BENAR = 0.5  # F1 minimal supaya jawaban dihitung benar di tabel asal kesalahan
 
 
@@ -52,11 +53,16 @@ def jalankan(cfg):
                              **{k: u[k] for k in ("recall_eksak", "hit", "mrr", "p50_ms", "p50_min-maks", "p95_ms")}})
             continue
         tabel_db.append({k: u[k] for k in ("database", "recall_eksak", "hit", "mrr", "p50_ms", "p50_min-maks", "p95_ms", "detik_isi",
-                                           "detik_indeks", "indeks_min-maks", "ram_mb", "ram_puncak_mb")})
+                                           "detik_indeks", "indeks_min-maks", "ram_mb", "ram_puncak_mb")}
+                        | {k: u.get(k) for k in DISK})
+    for k in DISK:  # hasil lama belum mencatat ukuran di disk
+        if any(b[k] is None for b in tabel_db):
+            for b in tabel_db:
+                del b[k]
 
     utama = ([TANPA] if cfg["jawaban"]["tanpa_rag"] else []) + db_dipakai
     kondisi = utama + [k for k in semua_rag if k not in db_dipakai]
-    rinci, tabel_mutu, tabel_laju, putaran, catatan, skor = [], [], [], [], [], {}
+    rinci, tabel_mutu, tabel_laju, tabel_gpu, putaran, catatan, skor = [], [], [], [], [], [], {}
     for model in cfg["jawaban"]["model"]:
         path = dh / "jawaban" / f"{nama_berkas(model)}.jsonl"
         if not path.exists():
@@ -100,6 +106,8 @@ def jalankan(cfg):
                          "token_tulis/s": token_per_detik(u["baris"], "tulis"),
                          "lapisan_gpu": " ".join(u["lapisan_gpu"]), "vram_mb": u["vram_mb"], **u["sebelum_dimuat"],
                          "ram_bebas_akhir_gb": u["ram_bebas_akhir_gb"]} for u in ukur]
+            if all(u.get("gpu") for u in ukur):
+                tabel_gpu.append(_gpu(model, ukur))
             lapisan = {" ".join(u["lapisan_gpu"]) for u in ukur}
             if len(lapisan) > 1:
                 catatan.append(f"> Pembagian GPU/CPU {model} berbeda antar putaran ({', '.join(sorted(lapisan))} "
@@ -135,6 +143,11 @@ def jalankan(cfg):
             _csv(dh / "kecepatan.csv", tabel_laju)
             _csv(dh / "kecepatan_putaran.csv", putaran)
             bagian += ["## Kecepatan LLM", _tabel(tabel_laju), *catatan]
+        if tabel_gpu:
+            _csv(dh / "gpu.csv", tabel_gpu)
+            bagian += ["## Daya dan suhu GPU selama pengukuran kecepatan",
+                       "Hanya GPU, bukan seluruh laptop. Model yang sebagian besar lapisannya berjalan di CPU "
+                       "terlihat lebih hemat daripada sebenarnya.", _tabel(tabel_gpu)]
         if uji:
             _csv(dh / "uji_statistik.csv", uji)
             bagian += ["## Uji permutasi berpasangan (F1, koreksi Holm)", _tabel(uji)]
@@ -180,6 +193,17 @@ def jalankan(cfg):
     bagian += _lingkungan(dh / "lingkungan.json")
     tulis_teks(dh / "ringkasan.md", "\n\n".join(bagian) + "\n")
     print("\n\n".join(bagian))
+
+
+def _gpu(model, ukur):
+    gpu = [u["gpu"] for u in ukur]
+
+    def rata(k):
+        return float(np.mean([g[k] for g in gpu]))
+    return {"model": model, "putaran": len(ukur), "daya_w": rata("daya_w"),
+            "joule/jawaban": sum(g["daya_w"] * g["detik"] for g in gpu) / sum(len(u["baris"]) for u in ukur),
+            "suhu_awal_c": rata("suhu_awal_c"), "suhu_maks_c": max(g["suhu_maks_c"] for g in gpu),
+            "clock_mhz": rata("clock_mhz"), "melambat_karena_panas_%": rata("melambat_karena_panas_%")}
 
 
 def _baca_laju(cfg, model):

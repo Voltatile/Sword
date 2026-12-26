@@ -12,7 +12,7 @@ from .util import Galat, baca_ukuran, tulis_json, tulis_jsonl, urutan_putaran
 # Angka yang dirata-ratakan antar putaran.
 UKURAN_CARI = ("recall_eksak", "hit", "mrr", "p50_ms", "p95_ms")
 UKURAN = (*UKURAN_CARI, "detik_isi", "detik_indeks",
-          "ram_kosong_mb", "ram_mb", "ram_puncak_mb")
+          "ram_kosong_mb", "ram_mb", "ram_puncak_mb", "disk_kosong_mb", "disk_mb")
 
 
 def jalankan(cfg):
@@ -97,6 +97,8 @@ def _nilai(korpus, pertanyaan, temuan, eksak, latensi):
 def _gabung(nama, ukur, kolom):
     def rentang(k):
         return f"{min(u[k] for u in ukur):.2f}-{max(u[k] for u in ukur):.2f}"
+    # Ukuran disk bisa kosong: hasil lama belum mencatatnya, dan kegagalan membacanya tidak menghentikan pengujian.
+    kolom = [k for k in kolom if not k.startswith("disk") or all(u.get(k) is not None for u in ukur)]
     return {"database": nama, "putaran": len(ukur), **{k: float(np.mean([u[k] for u in ukur])) for k in kolom},
             "p50_min-maks": rentang("p50_ms"),
             **({"indeks_min-maks": rentang("detik_indeks")} if "detik_indeks" in kolom else {})}
@@ -108,12 +110,14 @@ def _uji(kelas, vk, vp, p):
         u = {}
         if kelas.layanan:
             u["ram_kosong_mb"] = host.minta("ram", db=kelas.layanan)
+            u["disk_kosong_mb"] = (host.minta("disk", db=kelas.layanan) or {}).get("mb")
             host.minta("pantau_mulai", db=kelas.layanan)
             u["detik_isi"], u["detik_indeks"] = _isi_dan_indeks(db, vk)
             u["ram_puncak_mb"] = host.minta("pantau_selesai")
         else:
             u["detik_isi"], u["detik_indeks"] = _isi_dan_indeks(db, vk)
             u["ram_kosong_mb"], u["ram_puncak_mb"] = 0.0, round(vk.nbytes / 2**20, 1)
+            u["disk_kosong_mb"] = u["disk_mb"] = 0.0
         if hasattr(db, "pakai_indeks") and not db.pakai_indeks(vp[0], p["top_k"]):
             raise RuntimeError("Database tidak memakai indeks HNSW untuk pencarian")
 
@@ -129,6 +133,9 @@ def _uji(kelas, vk, vp, p):
                 latensi, temuan_ef = _ukur_pencarian(db, vp, p)
                 # Kunci berupa teks karena disimpan sebagai JSON.
                 u["ef_lain"][str(ef)] = {**latensi, "temuan": temuan_ef}
+        if kelas.layanan:
+            isi = host.minta("disk", db=kelas.layanan) or {}
+            u["disk_mb"], u["disk_rincian"] = isi.get("mb"), isi.get("rincian")
         return u, temuan
     finally:
         db.tutup()

@@ -35,9 +35,11 @@ def jalankan(cfg):
                 print(f"[putaran {p}] {m} sudah diukur", flush=True)
                 continue
             info = muat_model(cfg, m)
+            host.minta("pantau_gpu_mulai")
             baris = [tanya(m, q, isi, opsi, instruksi(cfg)) for q, isi in soal]
+            gpu = host.minta("pantau_gpu_selesai")
             tulis_json(path, {"pengaturan": atur, "model": m, "putaran": p, "giliran": giliran, **info,
-                              "ram_bebas_akhir_gb": host.minta("ram_bebas"), "baris": baris})
+                              "ram_bebas_akhir_gb": host.minta("ram_bebas"), "gpu": gpu, "baris": baris})
             print(f"[putaran {p}] {m} {token_per_detik(baris, 'tulis'):.1f} token/detik", flush=True)
     ollama.lepas_semua()
 

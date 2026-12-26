@@ -1,6 +1,7 @@
 """Keadaan laptop dilihat dari Windows. Dari dalam kontainer hanya RAM milik WSL yang terlihat."""
 import ctypes
 import subprocess
+import threading
 import time
 
 from .util import Galat
@@ -41,6 +42,62 @@ def vram_terpakai_mb():
         if r.returncode == 0 and r.stdout.strip().replace("\n", "").isdigit():
             return sum(int(x) for x in r.stdout.split())
     raise Galat("nvidia-smi tidak bisa membaca VRAM.")
+
+
+class PemantauGpu:
+    """Mencatat daya dan suhu GPU sejak mulai() sampai selesai().
+
+    Ini data pendukung, jadi kegagalannya tidak menghentikan pengujian: hasilnya None.
+    Satu proses nvidia-smi dibiarkan menyala, karena lebih ringan daripada memanggilnya berulang kali.
+    """
+    PERINTAH = ["nvidia-smi", "--query-gpu=power.draw,temperature.gpu,utilization.gpu,clocks.sm,"
+                "clocks_event_reasons.sw_thermal_slowdown,clocks_event_reasons.hw_thermal_slowdown",
+                "--format=csv,noheader,nounits", "-lms", "500"]
+
+    def __init__(self, perintah=None):
+        self.baris = []
+        self._perintah = perintah or self.PERINTAH
+        self._proses = self._utas = None
+
+    def mulai(self):
+        self._awal = time.monotonic()
+        try:
+            self._proses = subprocess.Popen(self._perintah, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                            stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            return
+        self._utas = threading.Thread(target=lambda: self.baris.extend(self._proses.stdout), daemon=True)
+        self._utas.start()
+
+    def batal(self):
+        if self._proses:
+            self._proses.terminate()
+
+    def selesai(self):
+        detik = time.monotonic() - self._awal
+        self.batal()
+        if self._utas:
+            self._utas.join(10)
+        return ringkas_gpu(self.baris, detik)
+
+
+def ringkas_gpu(baris, detik):
+    """Rangkum keluaran nvidia-smi. Baris yang tidak lengkap dilewati."""
+    angka, panas = [], []
+    for b in baris:
+        kolom = [x.strip() for x in b.split(",")]
+        try:
+            daya, suhu, pakai, clock = (float(x) for x in kolom[:4])
+        except ValueError:
+            continue
+        angka.append((daya, suhu, pakai, clock))
+        panas.append("Active" in kolom[4:])
+    if not angka:
+        return None
+    daya, suhu, pakai, clock = zip(*angka)
+    n = len(angka)
+    return {"detik": detik, "sampel": n, "daya_w": sum(daya) / n, "suhu_awal_c": suhu[0], "suhu_maks_c": max(suhu),
+            "clock_mhz": sum(clock) / n, "pakai_%": sum(pakai) / n, "melambat_karena_panas_%": 100 * sum(panas) / n}
 
 
 def keadaan():

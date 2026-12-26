@@ -106,11 +106,12 @@ Setelah tahap `ringkas`, folder `penilaian/` berisi `penilai_1.csv` dan `penilai
 | Berkas | Isi |
 |---|---|
 | `ringkasan.md` | Semua tabel dalam satu berkas |
-| `pencarian.csv` | Recall terhadap pencarian eksak, hit, MRR, latensi, waktu indeks, RAM (rata-rata semua putaran) |
+| `pencarian.csv` | Recall terhadap pencarian eksak, hit, MRR, latensi, waktu indeks, RAM, ukuran di disk sebelum dan sesudah diisi (rata-rata semua putaran) |
 | `pencarian/putaran/` | Angka tiap database di tiap putaran |
 | `mutu.csv` | F1 dengan selang 95%, exact match, jawaban termuat, tingkat menolak (`TIDAK TAHU` atau kalimat sejenis) |
 | `kecepatan.csv` | Detik per jawaban, token per detik, VRAM yang dipakai, perkiraan jam |
 | `kecepatan_putaran.csv` | Kecepatan di tiap putaran, jumlah lapisan di GPU, serta RAM dan VRAM sebelum model dimuat |
+| `gpu.csv` | Daya, energi per jawaban, dan suhu GPU selama kecepatan diukur, serta seberapa sering GPU melambat karena panas |
 | `lingkungan.json` | Versi dan spesifikasi semua yang dipakai |
 | `ollama.log` | Catatan server Ollama selama pengujian |
 | `uji_statistik.csv` | Uji permutasi berpasangan dengan koreksi Holm |
@@ -128,6 +129,8 @@ Setelah tahap `ringkas`, folder `penilaian/` berisi `penilai_1.csv` dan `penilai
 
 - **OS di dalam image database tidak sama.** Milvus memakai Ubuntu 22.04, sedangkan Qdrant dan pgvector memakai Debian 13. Yang dibandingkan adalah image resmi tiap database; yang disamakan adalah mesin, kernel, batas CPU dan RAM, data, dan parameter HNSW.
 - **Kecepatan LLM diukur di Windows dan database di Docker**, jadi keduanya tidak untuk dibandingkan satu sama lain.
+- **Ukuran di disk termasuk berkas pendukung**, seperti log transaksi (WAL) dan segmen lama yang belum dibersihkan. Rinciannya per folder ada di `pencarian/putaran/`.
+- **Daya yang diukur hanya GPU**, bukan seluruh laptop. Model yang sebagian besar berjalan di CPU terlihat lebih hemat daripada sebenarnya.
 - **FAISS berjalan di dalam proses Python**, tanpa jaringan. Latensi dan RAM-nya tidak sebanding langsung dengan database lain. Pakai FAISS sebagai acuan recall.
 - **Parameter HNSW disamakan** (`m`, `ef_construction`, `ef_search`), tetapi pengaturan lain memakai bawaan tiap database. Pengecualiannya pgvector: memori bawaannya terlalu kecil untuk membangun indeks (`shared_buffers` dan `maintenance_work_mem` diisi 1 GB), dan jumlah prosesnya diatur 8 supaya memakai semua CPU yang diizinkan. Memori 1 GB itu dipesan di muka, jadi ikut terhitung di `ram_puncak_mb`.
 - **Data Milvus digabung menjadi satu segmen sebelum indeks dibangun**, dan waktunya ikut terhitung di `detik_indeks`. Kalau tidak, Milvus menggabungnya sendiri di latar belakang dan membangun ulang indeksnya saat latensi sedang diukur. Qdrant juga memakai satu segmen.

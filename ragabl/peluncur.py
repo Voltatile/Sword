@@ -19,7 +19,7 @@ class Pelayan:
     def __init__(self, cfg, server=None):
         self._batas = cfg["pengaman"]
         self._server = server
-        self._pantau = None
+        self._pantau = self._pantau_gpu = None
 
     def longgar(self):
         kontainer.kosongkan_cache()
@@ -47,6 +47,17 @@ class Pelayan:
     def ram(self, db):
         return kontainer.ram_mb(db)
 
+    def disk(self, db):
+        return kontainer.disk(db)
+
+    def pantau_gpu_mulai(self):
+        self._pantau_gpu = mesin.PemantauGpu()
+        self._pantau_gpu.mulai()
+
+    def pantau_gpu_selesai(self):
+        pantau, self._pantau_gpu = self._pantau_gpu, None
+        return pantau.selesai() if pantau else None
+
     def pantau_mulai(self, db):
         self._pantau = kontainer.PemantauRam(db)
         self._pantau.mulai()
@@ -56,9 +67,10 @@ class Pelayan:
         return pantau.selesai() if pantau else None
 
     def _hentikan_pantau(self):
-        """Dipakai saat program sudah berhenti, jadi galat pencatatan RAM tidak penting lagi."""
-        if self._pantau:
-            self._pantau.batal()
+        """Dipakai saat program sudah berhenti, jadi galat pencatatannya tidak penting lagi."""
+        for pantau in (self._pantau, self._pantau_gpu):
+            if pantau:
+                pantau.batal()
 
     def _layani(self, pesan):
         nama = pesan["minta"]

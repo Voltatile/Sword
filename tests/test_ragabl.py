@@ -2,6 +2,7 @@ import csv
 import json
 import subprocess
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
@@ -234,7 +235,9 @@ def cfg(tmp_path, monkeypatch):
     monkeypatch.setattr(ollama, "URL", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setattr(host, "minta", lambda nama, **arg: {
         "longgar": {"ram_bebas_gb": 8.0, "vram_terpakai_mb": 500}, "vram": 1500,
-        "ram_bebas": 7.5, "lapisan_gpu": ["5/9"]}[nama])
+        "ram_bebas": 7.5, "lapisan_gpu": ["5/9"], "pantau_gpu_mulai": None,
+        "pantau_gpu_selesai": {"detik": 4.0, "sampel": 8, "daya_w": 30.0, "suhu_awal_c": 50.0, "suhu_maks_c": 61.0,
+                               "clock_mhz": 1500.0, "pakai_%": 90.0, "melambat_karena_panas_%": 0.0}}[nama])
     OllamaPalsu.chat = OllamaPalsu.embed = 0
     c = {"nama": "tes", "seed": 1, "data": ATUR, "dir_data": tmp_path / "data", "dir_hasil": tmp_path / "hasil",
          "embedding": {"model": "e", "batch": 6}, "pencarian": {"database": ["x", "y"], "top_k": 2},
@@ -312,6 +315,17 @@ def test_jawab_dan_ringkas(cfg, capsys):
     assert float(baris["konteks_unik/tanya"]) == pytest.approx(4 / 3)
     assert baris["putaran"] == "3" and float(baris["token_tulis/s"]) == 1.0 and baris["vram_mb"] == "1000"
     assert len((cfg["dir_hasil"] / "kecepatan_putaran.csv").read_text(encoding="utf-8").splitlines()) == 4
+    gpu = (cfg["dir_hasil"] / "gpu.csv").read_text(encoding="utf-8").splitlines()
+    gpu = dict(zip(gpu[0].split(","), gpu[1].split(",")))
+    # 30 watt selama 4 detik untuk 2 jawaban
+    assert float(gpu["joule/jawaban"]) == 60.0 and float(gpu["suhu_maks_c"]) == 61.0
+    # Hasil lama yang belum mencatat GPU tetap bisa diringkas.
+    for path in (cfg["dir_hasil"] / "laju").glob("*.json"):
+        isi = json.loads(path.read_text(encoding="utf-8"))
+        tulis_json(path, {**isi, "gpu": None} if path.name.startswith("1-") else {k: v for k, v in isi.items() if k != "gpu"})
+    (cfg["dir_hasil"] / "gpu.csv").unlink()
+    ringkas.jalankan(cfg)
+    assert not (cfg["dir_hasil"] / "gpu.csv").exists()
     # Konteks berubah: kecepatan lama tidak boleh dipakai diam-diam.
     path = cfg["dir_hasil"] / "pencarian" / "x.jsonl"
     tulis_jsonl(path, [{**b, "chunk": b["chunk"][:1]} for b in baca_jsonl(path)])
@@ -383,6 +397,45 @@ def test_kosongkan_cache_tahan_gangguan_windows(monkeypatch):
     monkeypatch.setattr(kontainer.subprocess, "run", tiruan)
     kontainer.kosongkan_cache()
     assert next(hasil, None) is None
+
+
+def test_ringkas_gpu():
+    baris = ["30.0, 50, 90, 1500, Not Active, Not Active", "50.0, 70, 100, 1000, Active, Not Active",
+             "[N/A], [N/A], [N/A], [N/A], Not Active, Not Active", "40.0, 60"]
+    g = mesin.ringkas_gpu(baris, 10.0)
+    assert (g["sampel"], g["daya_w"], g["suhu_awal_c"], g["suhu_maks_c"], g["clock_mhz"]) == (2, 40.0, 50.0, 70.0, 1250.0)
+    assert g["melambat_karena_panas_%"] == 50.0 and g["detik"] == 10.0
+    assert mesin.ringkas_gpu([], 10.0) is None
+
+
+def test_pemantau_gpu_mencatat_dan_tidak_menghentikan_pengujian():
+    isi = "import time\nfor _ in range(3): print('30.0, 50, 90, 1500, Not Active, Not Active', flush=True)\ntime.sleep(60)"
+    p = mesin.PemantauGpu([sys.executable, "-c", isi])
+    p.mulai()
+    akhir = time.monotonic() + 20
+    while len(p.baris) < 3 and time.monotonic() < akhir:
+        time.sleep(0.05)
+    g = p.selesai()
+    assert g["sampel"] == 3 and g["daya_w"] == 30.0 and 0 < g["detik"] < 25
+    # Tanpa GPU NVIDIA, atau sensornya gagal: data ini kosong, pengujian jalan terus.
+    for perintah in (["perintah-yang-tidak-ada"], [sys.executable, "-c", "raise SystemExit(1)"]):
+        p = mesin.PemantauGpu(perintah)
+        p.mulai()
+        assert p.selesai() is None
+
+
+def test_urai_disk(monkeypatch):
+    teks = "4\t/qdrant/storage/aliases\n2048\t/qdrant/storage/collections\n3072\t/qdrant/storage\n"
+    monkeypatch.setattr(kontainer, "compose", lambda *_, **__: teks)
+    assert kontainer.disk("qdrant") == {"mb": 3.0, "rincian": {"aliases": 0.0, "collections": 2.0}}
+    monkeypatch.setattr(kontainer, "compose", lambda *_, **__: "")
+    assert kontainer.disk("qdrant") is None
+
+
+def test_gabung_tanpa_catatan_disk():
+    lama = {"p50_ms": 1.0, "disk_mb": None}
+    assert "disk_mb" not in cari._gabung("x", [lama, {**lama, "disk_mb": 5.0}], ("p50_ms", "disk_mb"))
+    assert cari._gabung("x", [{**lama, "disk_mb": 3.0}, {**lama, "disk_mb": 5.0}], ("p50_ms", "disk_mb"))["disk_mb"] == 4.0
 
 
 def _peluncur(monkeypatch, capfd, isi_program):

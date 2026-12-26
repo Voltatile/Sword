@@ -1,5 +1,6 @@
 """Klien kecil untuk API Ollama."""
 import os
+import time
 
 import requests
 
@@ -30,7 +31,16 @@ def model_terpasang():
 
 def embed(model, teks):
     # truncate=False: lebih baik gagal daripada diam-diam memotong isi chunk.
-    return _panggil("POST", "/api/embed", {"model": model, "input": teks, "truncate": False})["embeddings"]
+    # Ollama membuka koneksi baru untuk tiap teks. Pada korpus besar, port sementara Windows bisa habis
+    # dan baru kosong lagi setelah beberapa menit, jadi tunggu (paling lama 5 menit) lalu ulangi.
+    for sisa in range(10, -1, -1):
+        try:
+            return _panggil("POST", "/api/embed", {"model": model, "input": teks, "truncate": False})["embeddings"]
+        except Galat as g:
+            if "buffer space" not in str(g) or not sisa:
+                raise
+            print("port jaringan Windows habis, menunggu 30 detik", flush=True)
+            time.sleep(30)
 
 
 def chat(model, pesan, opsi):

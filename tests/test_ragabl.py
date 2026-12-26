@@ -679,3 +679,25 @@ def test_milvus_menggabung_sampai_satu_segmen(monkeypatch):
     assert db.k.segmen == [100] and db.k.perintah == 2
     db._gabung_segmen()  # sudah satu segmen: tidak perlu digabung lagi
     assert db.k.perintah == 2
+
+
+def test_embed_menunggu_saat_port_windows_habis(monkeypatch):
+    penuh = 'Ollama menjawab 400: {"error":"bind: the system lacked sufficient buffer space or because a queue was full."}'
+    jawaban, jeda = [Galat(penuh), Galat(penuh), {"embeddings": [[1.0]]}], []
+
+    def panggil(*_):
+        j = jawaban.pop(0)
+        if isinstance(j, Galat):
+            raise j
+        return j
+    monkeypatch.setattr(ollama, "_panggil", panggil)
+    monkeypatch.setattr(ollama.time, "sleep", jeda.append)
+    assert ollama.embed("e", ["a"]) == [[1.0]] and jeda == [30, 30]
+
+    jawaban[:] = [Galat("Ollama menjawab 400: input terlalu panjang")]
+    with pytest.raises(Galat, match="terlalu panjang"):
+        ollama.embed("e", ["a"])
+    jawaban[:] = [Galat(penuh)] * 50
+    with pytest.raises(Galat, match="buffer space"):
+        ollama.embed("e", ["a"])
+    assert len(jeda) == 12

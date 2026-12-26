@@ -47,7 +47,8 @@ def jalankan(cfg, rinci):
 
 
 def _id(b):
-    return sidik([b["model"], b["qid"], b["jawaban"]])
+    # Diawali huruf supaya Excel tidak mengubah ID yang mirip angka, misalnya 12345e10.
+    return "j" + sidik([b["model"], b["qid"], b["jawaban"]])
 
 
 def _contoh(rinci, jumlah, seed):

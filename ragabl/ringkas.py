@@ -14,6 +14,7 @@ from . import penilaian
 from .util import Galat, baca_jsonl, kondisi_rag, tulis_teks
 
 TANPA = "tanpa_rag"
+AMBANG_BENAR = 0.5  # F1 minimal supaya jawaban dihitung benar di tabel asal kesalahan
 
 
 def _csv(path, baris):
@@ -76,6 +77,9 @@ def jalankan(cfg):
                 baris.append({"model": model, "kondisi": k, "qid": q["qid"], "pertanyaan": q["pertanyaan"],
                               "acuan": " | ".join(q["jawaban"]), "jawaban": j["jawaban"],
                               "hit": "" if chunk is None else cari[k][q["qid"]]["hit"],
+                              # Urutan chunk emas pertama di konteks (1 = teratas), 0 kalau tidak ada.
+                              "posisi": "" if chunk is None else next(
+                                  (i for i, c in enumerate(chunk, 1) if c in q["chunk_emas"]), 0),
                               **nilai(j["jawaban"], q["jawaban"]), "detik": j["detik"]})
             rinci += baris
             skor[model, k] = [b["f1"] for b in baris]
@@ -140,6 +144,27 @@ def jalankan(cfg):
             bagian += ["## Interaksi LLM × database",
                        "Apakah selisih F1 antar database berbeda dari satu LLM ke LLM lain? "
                        "Uji permutasi berpasangan, koreksi Holm.", _tabel(interaksi)]
+        perilaku, uji_perilaku = _perilaku(rinci)
+        if perilaku:
+            _csv(dh / "perilaku.csv", perilaku)
+            bagian += ["## Perilaku LLM saat dokumen ditemukan dan tidak ditemukan",
+                       "Dari semua kondisi RAG, dirata-ratakan per soal. `menolak` = menjawab TIDAK TAHU atau sejenisnya. "
+                       "`f1_nol` = tetap menjawab, tetapi tidak ada kata yang cocok dengan kunci.", _tabel(perilaku)]
+        if uji_perilaku:
+            _csv(dh / "uji_perilaku.csv", uji_perilaku)
+            bagian += ["Selisih `menolak` antar LLM pada soal yang sama. Uji permutasi berpasangan, "
+                       "koreksi Holm terpisah untuk tiap keadaan dokumen.", _tabel(uji_perilaku)]
+        kesalahan, posisi = _asal_kesalahan(rinci), _posisi(rinci)
+        if kesalahan:
+            _csv(dh / "asal_kesalahan.csv", kesalahan)
+            bagian += ["## Asal kesalahan",
+                       f"Bagian dari semua soal. `benar` = F1 minimal {AMBANG_BENAR}. Sisanya salah: saat chunk yang benar "
+                       "`tidak_ditemukan`, atau saat sudah ditemukan tetapi LLM `menolak` atau `keliru`.", _tabel(kesalahan)]
+        if posisi:
+            _csv(dh / "posisi.csv", posisi)
+            bagian += ["## Mutu menurut posisi chunk yang benar",
+                       "Dari semua kondisi RAG, dirata-ratakan per soal. Soal di tiap posisi berbeda, jadi selisihnya "
+                       "bisa juga karena soalnya lebih sulit.", _tabel(posisi)]
         batas = cfg.get("batas_setara")
         if batas:
             setara = _uji_setara(skor, kelompok, [k for k in semua_rag if k not in db_dipakai], batas)
@@ -216,6 +241,67 @@ def _uji(skor, kelompok):
                    "selisih_f1": float(np.mean(skor[a]) - np.mean(skor[b])), "p": x, "p_holm": h}
                   for (a, b), x, h in zip(pasangan, p, holm(p))]
     return hasil
+
+
+def _perilaku(rinci):
+    """Apakah LLM mengaku tidak tahu saat chunk yang benar tidak ditemukan, dan sebaliknya saat ditemukan.
+
+    Satu soal bisa muncul di beberapa kondisi, jadi nilainya dirata-ratakan dulu per soal supaya
+    tidak dihitung sebagai beberapa soal yang berbeda.
+    """
+    model = list(dict.fromkeys(b["model"] for b in rinci))
+    tabel, uji = [], []
+    for nama, hit in (("tidak ditemukan", 0), ("ditemukan", 1)):
+        nilai_soal = {m: {} for m in model}
+        for b in rinci:
+            if b["hit"] == hit:
+                nilai_soal[b["model"]].setdefault(b["qid"], []).append(
+                    (b["menolak"], float(b["f1"] == 0 and not b["menolak"])))
+        if not nilai_soal[model[0]]:
+            continue
+        # Konteks semua LLM sama, jadi daftar soalnya juga sama dan bisa dipasangkan.
+        soal = list(nilai_soal[model[0]])
+        rata = {m: np.array([np.mean(nilai_soal[m][q], axis=0) for q in soal]) for m in model}
+        for m in model:
+            bawah, atas = selang_bootstrap(rata[m][:, 0])
+            tabel.append({"dokumen": nama, "model": m, "soal": len(soal), "menolak": float(rata[m][:, 0].mean()),
+                          "menolak_95%": f"{bawah:.3f}-{atas:.3f}", "f1_nol": float(rata[m][:, 1].mean())})
+        baris = [{"dokumen": nama, "A": a, "B": b, "selisih": float((rata[a] - rata[b])[:, 0].mean()),
+                  "p": uji_permutasi(rata[a][:, 0], rata[b][:, 0])} for a, b in itertools.combinations(model, 2)]
+        for b, x in zip(baris, holm([b["p"] for b in baris])):
+            b["p_holm"] = x
+        uji += baris
+    return tabel, uji
+
+
+def _asal_kesalahan(rinci):
+    """Bagi jawaban tiap LLM dan database: benar, salah karena pencarian, atau salah karena LLM."""
+    kelompok = {}
+    for b in rinci:
+        if b["kondisi"] == TANPA:
+            continue
+        if b["f1"] >= AMBANG_BENAR:
+            jenis = "benar"
+        elif not b["hit"]:
+            jenis = "tidak_ditemukan"
+        else:
+            jenis = "ditemukan_menolak" if b["menolak"] else "ditemukan_keliru"
+        kelompok.setdefault((b["model"], b["kondisi"]), []).append(jenis)
+    return [{"model": m, "kondisi": k,
+             **{j: x.count(j) / len(x) for j in ("benar", "tidak_ditemukan", "ditemukan_menolak", "ditemukan_keliru")}}
+            for (m, k), x in kelompok.items()]
+
+
+def _posisi(rinci):
+    """F1 menurut urutan chunk emas di konteks. Soal yang muncul di beberapa kondisi dihitung sekali."""
+    kelompok = {}
+    for b in rinci:
+        if b["kondisi"] != TANPA:
+            kelompok.setdefault((b["posisi"], b["model"]), {}).setdefault(b["qid"], []).append(b["f1"])
+    # Urutan model dipertahankan; posisi 0 (tidak ditemukan) di akhir.
+    return [{"posisi": p or "tidak ditemukan", "model": m, "soal": len(soal),
+             "f1": float(np.mean([np.mean(v) for v in soal.values()]))}
+            for (p, m), soal in sorted(kelompok.items(), key=lambda x: x[0][0] or float("inf"))]
 
 
 def _uji_interaksi(skor, database):

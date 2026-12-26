@@ -22,6 +22,7 @@ class Pelayan:
         self._pantau = None
 
     def longgar(self):
+        kontainer.kosongkan_cache()
         return mesin.tunggu_longgar(self._batas)
 
     def vram(self):

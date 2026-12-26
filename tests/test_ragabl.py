@@ -1,5 +1,6 @@
 import csv
 import json
+import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -7,7 +8,7 @@ from threading import Thread
 import numpy as np
 import pytest
 
-from ragabl import basisdata, cari, data, embedding, host, jawab, laju, lingkungan, mesin, metrik, ollama, peluncur, penilaian, ringkas
+from ragabl import basisdata, cari, data, embedding, host, jawab, kontainer, laju, lingkungan, mesin, metrik, ollama, peluncur, penilaian, ringkas
 from ragabl.kontainer import urai_ram
 from ragabl.util import AKAR, Galat, baca_jsonl, tulis_json, tulis_jsonl, urutan_putaran
 
@@ -116,6 +117,64 @@ def test_interaksi():
     assert h["selisih_1"] == 0.0 and h["selisih_2"] == 0.5 and h["p_holm"] < 0.01
 
 
+def test_perilaku_saat_dokumen_tidak_ditemukan():
+    def baris(model, kondisi, qid, hit, menolak, f1):
+        return {"model": model, "kondisi": kondisi, "qid": qid, "hit": hit, "menolak": menolak, "f1": f1}
+    rinci = [baris(m, "tanpa_rag", "0", "", 1.0, 0.0) for m in ("hati", "nekat")]
+    for i in range(20):
+        # Soal yang sama tidak ditemukan di dua kondisi: tetap dihitung satu soal.
+        rinci += [baris("hati", k, str(i), 0, 1.0, 0.0) for k in ("x", "y@8")]
+        rinci += [baris("nekat", k, str(i), 0, 0.0, 0.0 if i else 0.5) for k in ("x", "y@8")]
+        rinci += [baris(m, "y", str(i), 1, 0.0, 1.0) for m in ("hati", "nekat")]
+    tabel, uji = ringkas._perilaku(rinci)
+    t = {(b["dokumen"], b["model"]): b for b in tabel}
+    assert t["tidak ditemukan", "hati"]["soal"] == 20
+    assert t["tidak ditemukan", "hati"]["menolak"] == 1.0 and t["tidak ditemukan", "hati"]["f1_nol"] == 0.0
+    assert t["tidak ditemukan", "nekat"]["menolak"] == 0.0 and t["tidak ditemukan", "nekat"]["f1_nol"] == 0.95
+    assert t["ditemukan", "hati"]["menolak"] == 0.0
+    u = {b["dokumen"]: b for b in uji}
+    assert u["tidak ditemukan"]["selisih"] == 1.0 and u["tidak ditemukan"]["p_holm"] < 0.01
+    assert u["ditemukan"]["p"] == 1.0
+    # Tanpa satu pun dokumen yang terlewat, bagian itu tidak ditampilkan.
+    assert {b["dokumen"] for b in ringkas._perilaku([b for b in rinci if b["hit"] != 0])[0]} == {"ditemukan"}
+
+
+@pytest.mark.parametrize("jawaban, acuan, menolak", [
+    ("TIDAK TAHU", "1945", 1), ("Tidak ada informasi.", "1945", 1), ("Tidak disebutkan", "1945", 1),
+    ("N/A", "1945", 1), ("Tidak diketahui", "tidak diketahui", 0),     # memang itu jawabannya
+    ("Tidak", "rumput kering", 0), ("Tidak ada", "dua anak", 0), ("Nama Sari", "Budi", 0),
+])
+def test_menolak_dengan_kalimat_lain(jawaban, acuan, menolak):
+    assert metrik.nilai(jawaban, [acuan])["menolak"] == menolak
+
+
+def test_asal_kesalahan():
+    def baris(kondisi, hit, menolak, f1):
+        return {"model": "m", "kondisi": kondisi, "hit": hit, "menolak": menolak, "f1": f1}
+    rinci = [baris("tanpa_rag", "", 0.0, 0.0),
+             baris("x", 1, 0.0, 0.5), baris("x", 0, 0.0, 1.0),     # benar, walau chunk emasnya terlewat
+             baris("x", 0, 1.0, 0.0), baris("x", 0, 0.0, 0.4),     # chunk emas tidak ditemukan
+             baris("x", 1, 1.0, 0.0),                              # ditemukan, LLM menolak
+             baris("x", 1, 0.0, 0.0), baris("x", 1, 0.0, 0.49),    # ditemukan, LLM keliru
+             baris("x", 1, 0.0, 1.0),
+             baris("x@8", 0, 1.0, 0.0)]
+    a, b = ringkas._asal_kesalahan(rinci)
+    assert (a["kondisi"], b["kondisi"]) == ("x", "x@8")
+    assert [a[k] for k in ("benar", "tidak_ditemukan", "ditemukan_menolak", "ditemukan_keliru")] == [3 / 8, 2 / 8, 1 / 8, 2 / 8]
+    assert b["tidak_ditemukan"] == 1.0 and b["benar"] == 0.0
+
+
+def test_mutu_menurut_posisi_dokumen():
+    def baris(kondisi, qid, posisi, f1):
+        return {"model": "m", "kondisi": kondisi, "qid": qid, "posisi": posisi, "f1": f1}
+    rinci = [baris("tanpa_rag", "1", "", 0.0),
+             # Soal 1 di posisi 1 pada dua kondisi: dihitung satu soal, F1-nya dirata-ratakan.
+             baris("x", "1", 1, 1.0), baris("y", "1", 1, 0.0), baris("x", "2", 1, 1.0),
+             baris("y", "2", 3, 0.2), baris("x", "3", 0, 0.1)]
+    assert [(b["posisi"], b["soal"], b["f1"]) for b in ringkas._posisi(rinci)] == [
+        (1, 2, 0.75), (3, 1, 0.2), ("tidak ditemukan", 1, 0.1)]
+
+
 def test_penilaian_manual(tmp_path):
     cfg = {"penilaian_manual": 4, "seed": 1, "dir_hasil": tmp_path}
     rinci = [{"model": m, "kondisi": k, "qid": str(i), "pertanyaan": "p", "acuan": "a", "jawaban": f"j{i}", "f1": i / 4}
@@ -126,6 +185,8 @@ def test_penilaian_manual(tmp_path):
         teks = path.read_text(encoding="utf-8-sig")
         assert "m1" not in teks and "m2" not in teks
         baris = list(csv.DictReader(teks.splitlines()))
+        # Tanpa huruf ini, ID seperti 1234567890123456 atau 12345e10 diubah Excel menjadi angka.
+        assert all(b["id"].startswith("j") for b in baris)
         with open(path, "w", encoding="utf-8-sig", newline="") as f:
             w = csv.DictWriter(f, list(baris[0]), delimiter=pemisah)
             w.writeheader()
@@ -281,6 +342,47 @@ def test_laptop_sibuk_ditunggu_lalu_dihentikan(monkeypatch):
     monkeypatch.setattr(mesin, "keadaan", lambda: {**longgar, "vram_terpakai_mb": 1500})
     with pytest.raises(Galat, match="Laptop sedang sibuk"):
         mesin.tunggu_longgar(batas, sabar=0, jeda=0)
+
+
+def test_cache_dikosongkan_sebelum_menunggu(monkeypatch):
+    urutan = []
+    monkeypatch.setattr(peluncur.kontainer, "kosongkan_cache", lambda: urutan.append("kosongkan"))
+    monkeypatch.setattr(peluncur.mesin, "tunggu_longgar", lambda batas: urutan.append("tunggu") or {"ram_bebas_gb": 7})
+    assert peluncur.Pelayan({"pengaman": {}}).longgar() == {"ram_bebas_gb": 7}
+    assert urutan == ["kosongkan", "tunggu"]
+
+
+def test_kosongkan_cache_dicoba_ulang_lalu_gagal(monkeypatch):
+    kode, dipanggil, jeda = iter([1, 0, 1, 1, 1]), [], []
+    monkeypatch.setattr(kontainer.time, "sleep", jeda.append)
+
+    def tiruan(perintah, **_):
+        dipanggil.append(perintah)
+        return subprocess.CompletedProcess(perintah, next(kode), "", "rusak")
+
+    monkeypatch.setattr(kontainer.subprocess, "run", tiruan)
+    kontainer.kosongkan_cache()
+    assert len(dipanggil) == 2 and "drop_caches" in dipanggil[0][-1]
+    with pytest.raises(Galat, match="rusak"):
+        kontainer.kosongkan_cache()
+    assert len(dipanggil) == 5
+    # Ada jeda antar percobaan, tetapi tidak setelah percobaan terakhir.
+    assert len(jeda) == 3 and min(jeda) >= 10
+
+
+def test_kosongkan_cache_tahan_gangguan_windows(monkeypatch):
+    hasil = iter([OSError("memori habis"), subprocess.CompletedProcess([], 0, "", "")])
+
+    def tiruan(perintah, **_):
+        x = next(hasil)
+        if isinstance(x, Exception):
+            raise x
+        return x
+
+    monkeypatch.setattr(kontainer.time, "sleep", lambda _: None)
+    monkeypatch.setattr(kontainer.subprocess, "run", tiruan)
+    kontainer.kosongkan_cache()
+    assert next(hasil, None) is None
 
 
 def _peluncur(monkeypatch, capfd, isi_program):

@@ -8,6 +8,9 @@ from statistics import NormalDist
 import numpy as np
 
 TIDAK_TAHU = "TIDAK TAHU"
+# LLM kadang menolak dengan kalimat lain. Dicocokkan ke awal teks yang sudah dinormalkan ("N/A" jadi "n a").
+MENOLAK_LAIN = re.compile(r"(tidak (ada (informasi|data|keterangan|jawaban)|diketahui|disebutkan|dijelaskan|"
+                          r"ditemukan|tersedia)|n a)\b")
 
 
 def normal(teks):
@@ -27,12 +30,14 @@ def f1(prediksi, acuan):
 
 def nilai(prediksi, daftar_acuan):
     n = normal(prediksi)
+    skor = max(f1(prediksi, a) for a in daftar_acuan)
     return {
-        "f1": max(f1(prediksi, a) for a in daftar_acuan),
+        "f1": skor,
         "em": float(any(n == normal(a) for a in daftar_acuan)),
         # Jawaban acuan muncul utuh di dalam jawaban model (batas kata dijaga).
         "memuat": float(any(re.search(rf"\b{re.escape(normal(a))}\b", n) for a in daftar_acuan if normal(a))),
-        "menolak": float(normal(TIDAK_TAHU) in n),
+        # Kalimat lain hanya dihitung kalau skornya 0, karena bisa jadi memang itu jawaban acuannya.
+        "menolak": float(normal(TIDAK_TAHU) in n or (skor == 0 and bool(MENOLAK_LAIN.match(n)))),
     }
 
 

@@ -94,6 +94,7 @@ Setelah tahap `ringkas`, folder `penilaian/` berisi `penilai_1.csv` dan `penilai
 | Peluncur (`python -m ragabl`) | Windows: menyalakan kontainer, membaca RAM dan VRAM laptop |
 
 - **Versi dikunci.** Image memakai digest, dan library memakai versi persis dari `requirements.lock.txt`. Mengubah `Dockerfile` atau berkas itu otomatis membangun image baru.
+- **Cache berkas dikosongkan** di mesin Docker sebelum tiap database dan tiap model, saat semua database mati. Tanpa ini, cache bekas database sebelumnya bisa menahan beberapa GB RAM Windows, dan database berikutnya mulai dari keadaan yang berbeda.
 - **Laptop diperiksa** sebelum tiap database dan tiap model. Kalau RAM bebas kurang atau VRAM dipakai aplikasi lain (batasnya di bagian `pengaman` pada config), program menunggu paling lama 15 menit lalu berhenti. Angkanya ikut disimpan di hasil.
 - **Lingkungan dicatat** di `lingkungan.json`: digest image dan model, OS tiap image, versi library, kernel, serta spesifikasi laptop. Kalau salah satunya berubah, program menolak menambah hasil ke folder yang sama.
 - **Server Ollama terpisah.** Program menyalakan server Ollama sendiri dan mematikannya setelah selesai, jadi setelan aplikasi Ollama tidak berpengaruh. Cache prompt dimatikan, karena bisa memakan RAM sampai 8 GB dan besarnya berbeda jauh antar model.
@@ -107,7 +108,7 @@ Setelah tahap `ringkas`, folder `penilaian/` berisi `penilai_1.csv` dan `penilai
 | `ringkasan.md` | Semua tabel dalam satu berkas |
 | `pencarian.csv` | Recall terhadap pencarian eksak, hit, MRR, latensi, waktu indeks, RAM (rata-rata semua putaran) |
 | `pencarian/putaran/` | Angka tiap database di tiap putaran |
-| `mutu.csv` | F1 dengan selang 95%, exact match, jawaban termuat, tingkat menolak |
+| `mutu.csv` | F1 dengan selang 95%, exact match, jawaban termuat, tingkat menolak (`TIDAK TAHU` atau kalimat sejenis) |
 | `kecepatan.csv` | Detik per jawaban, token per detik, VRAM yang dipakai, perkiraan jam |
 | `kecepatan_putaran.csv` | Kecepatan di tiap putaran, jumlah lapisan di GPU, serta RAM dan VRAM sebelum model dimuat |
 | `lingkungan.json` | Versi dan spesifikasi semua yang dipakai |
@@ -115,6 +116,10 @@ Setelah tahap `ringkas`, folder `penilaian/` berisi `penilai_1.csv` dan `penilai
 | `uji_statistik.csv` | Uji permutasi berpasangan dengan koreksi Holm |
 | `pencarian_ef.csv` | Recall dan latensi pada `ef_search_lain` |
 | `uji_interaksi.csv` | Apakah pengaruh database berbeda antar LLM |
+| `asal_kesalahan.csv` | Bagian jawaban yang benar, salah saat dokumen tidak ditemukan, dan salah walau dokumen ditemukan |
+| `posisi.csv` | F1 menurut urutan dokumen yang benar di konteks |
+| `perilaku.csv` | Seberapa sering LLM mengaku tidak tahu saat dokumennya ditemukan dan tidak |
+| `uji_perilaku.csv` | Uji selisihnya antar LLM, dengan koreksi Holm |
 | `uji_setara.csv` | Uji kesetaraan F1 (TOST) dengan koreksi Holm |
 | `penilaian/` | Lembar penilaian manual |
 | `jawaban.csv` | Setiap jawaban, untuk dibaca dan diperiksa manual |

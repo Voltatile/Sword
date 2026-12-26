@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 
 from .util import AKAR, Galat
 
@@ -47,6 +48,34 @@ def nyalakan(nama):
 
 def matikan_database():
     compose("rm", "--stop", "--force", "--volumes", *DATABASE)
+
+
+def kosongkan_cache():
+    """Buang cache berkas di mesin Docker (WSL). Hanya dipanggil saat semua database mati.
+
+    Cache bekas database yang sudah mati bisa menahan beberapa GB RAM Windows. Dengan ini
+    semua pengujian juga mulai dari cache yang sama-sama kosong.
+    """
+    perintah = ["wsl", "-d", "docker-desktop", "--exec", "sh", "-c", "sync; echo 3 > /proc/sys/vm/drop_caches"]
+    pesan = ""
+    for ke in range(3):
+        if ke:
+            time.sleep(20)  # gangguan sesaat jangan sampai menghentikan eksperimen semalaman
+        try:
+            r = subprocess.run(perintah, env={**os.environ, "WSL_UTF8": "1"}, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        except FileNotFoundError:
+            raise Galat("Perintah wsl tidak ditemukan. Docker Desktop harus memakai WSL 2.")
+        except subprocess.TimeoutExpired:
+            pesan = "tidak ada jawaban selama 120 detik"
+            continue
+        except OSError as e:  # misalnya Windows kehabisan memori saat membuat proses
+            pesan = str(e)
+            continue
+        if r.returncode == 0:
+            return
+        pesan = (r.stderr + r.stdout).strip()[-500:]
+    raise Galat(f"Cache mesin Docker gagal dikosongkan: {pesan}")
 
 
 def bersihkan():

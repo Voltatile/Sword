@@ -10,8 +10,8 @@ Kode eksperimen untuk membandingkan beberapa LLM lokal dan beberapa vector datab
 | LLM (lewat Ollama) | Qwen3.5 4B, Gemma 4 E2B, Gemma 4 E4B, SEA-LION v4.5 E2B |
 | Kondisi ablasi | Tanpa RAG, lalu RAG dengan tiap database |
 | Embedding | bge-m3 (1.024 dimensi) |
-| Pertanyaan | TyDiQA GoldP bahasa Indonesia |
-| Korpus | Passage TyDiQA ditambah passage pengecoh dari MIRACL bahasa Indonesia |
+| Pertanyaan | TyDiQA GoldP bahasa Indonesia (Wikipedia). Uji kedua memakai FacQA (berita) |
+| Korpus | Passage dari dataset pertanyaan ditambah passage pengecoh dari MIRACL bahasa Indonesia |
 
 ## Persiapan di Windows
 
@@ -57,6 +57,8 @@ Untuk eksperimen artikel, ganti config-nya. Baca dulu bagian [Eksperimen untuk a
 ```powershell
 .venv\Scripts\python -m ragabl semua --config config/artikel_coba.yaml   # 30 pertanyaan
 .venv\Scripts\python -m ragabl semua --config config/artikel.yaml        # 2.000 pertanyaan
+.venv\Scripts\python -m ragabl semua --config config/facqa_coba.yaml     # 30 pertanyaan dari berita
+.venv\Scripts\python -m ragabl semua --config config/facqa.yaml          # 1.000 pertanyaan dari berita
 ```
 
 Setiap tahap juga bisa dijalankan sendiri, dengan urutan `data`, `embed`, `cari`, `jawab`, `laju`, `ringkas`. Tahap `embed`, `cari`, `jawab`, dan `laju` melanjutkan dari posisi terakhir kalau terputus: jalankan lagi perintah yang sama.
@@ -83,6 +85,29 @@ Setiap tahap juga bisa dijalankan sendiri, dengan urutan `data`, `embed`, `cari`
 | `penilaian_manual: 200` | Jumlah jawaban untuk dinilai dua orang |
 
 Setelah tahap `ringkas`, folder `penilaian/` berisi `penilai_1.csv` dan `penilai_2.csv`. Tiap penilai mengisi kolom `benar` di berkasnya sendiri dengan 1 atau 0, tanpa berdiskusi dan tanpa membuka `kunci.json`, yang berisi nama modelnya. Jalankan lagi `ringkas` untuk menghitung kesepakatan dan kappa.
+
+**Keterbatasan TyDiQA:** bge-m3 dilatih antara lain dengan Mr. TyDi, yang asalnya sama dengan TyDiQA, dan MIRACL ([makalahnya](https://arxiv.org/abs/2402.03216)). Sebagian pertanyaan mungkin pernah dilihat model embedding ini, jadi angka pencariannya bisa terlalu bagus. Perbandingan antar database tetap adil karena semuanya memakai vektor yang sama. FacQA, yang dipakai di uji kedua, tidak disebut di makalah itu.
+
+### Uji kedua dengan FacQA
+
+`config/facqa.yaml` mengulang `artikel.yaml` dengan pertanyaan dari berita, untuk melihat apakah kesimpulannya juga berlaku di luar Wikipedia. LLM, database, dan semua pengaturannya sama. Yang berbeda hanya datanya (`dataset: facqa`, 1.000 pertanyaan) dan jumlah penilaian manual (100). Hasil kedua dataset dilaporkan terpisah, tidak digabung.
+
+FacQA punya 3.117 pertanyaan. Aturan berikut ditetapkan sebelum ada hasil eksperimen artikel, dan dijalankan otomatis tanpa memilih pertanyaan satu per satu:
+
+- 153 pertanyaan dengan waktu relatif di pertanyaan atau jawabannya ("sekarang", "tahun lalu", "Agustus lalu" tanpa tahun, "pemilu terakhir") tidak dipakai, karena kuncinya hanya berlaku saat beritanya terbit.
+- 42 pertanyaan yang jawabannya terpisah di beberapa tempat dan 1 yang jawabannya tidak utuh setelah teks dirapikan juga tidak dipakai.
+- Pertanyaan kembar disatukan. Sisanya 2.829, lalu 1.000 diambil dengan seed tetap.
+- Berita yang tersimpan dua kali dengan spasi berbeda ("3,6 juta" dan "3, 6 juta") disatukan, dari 1.360 menjadi 1.313 passage. Tanpa ini, menemukan salinan yang satunya terhitung salah.
+- Semua passage FacQA masuk korpus, termasuk dari pertanyaan yang tidak dipakai. Sisanya pengecoh MIRACL sampai 100.000 chunk.
+
+Keterbatasannya:
+
+- Beritanya dari sekitar 2005. Jawaban pertanyaan seperti "Siapakah Dekan FKH UGM?" bisa sudah berubah, jadi LLM tanpa RAG lebih dirugikan daripada di TyDiQA.
+- Sebagian pertanyaan kurang jelas tanpa membaca beritanya, dan ada label jawaban yang keliru.
+- Hampir semua pengecohnya dari Wikipedia, jadi passage berita mungkin lebih mudah ditemukan.
+- Passage FacQA lebih pendek: median 40 kata, sedangkan TyDiQA 67 kata.
+- Sekitar 2% pertanyaan punya passage lain yang tampaknya juga memuat jawabannya, tetapi tidak tercatat sebagai passage yang benar. Akibatnya `hit` bisa sedikit terlalu rendah, tetapi semua database dinilai dengan catatan yang sama.
+- 1.000 pertanyaan itu berasal dari 693 passage, jadi sebagian tidak saling bebas. Uji statistik dan selang kepercayaan saat ini menganggap semuanya bebas, sehingga selangnya bisa terlalu sempit. Hal yang sama berlaku untuk TyDiQA, dengan kadar lebih kecil.
 
 ## Lingkungan pengujian
 
@@ -151,3 +176,4 @@ Tes ini memakai Ollama tiruan, jadi tidak butuh Docker atau model.
 
 - [TyDiQA GoldP](https://huggingface.co/datasets/khalidalt/tydiqa-goldp)
 - [Korpus MIRACL](https://huggingface.co/datasets/miracl/miracl-corpus)
+- [FacQA](https://github.com/IndoNLP/indonlu/tree/master/dataset/facqa_qa-factoid-itb), dari Purwarianti, Tsuchiya, dan Nakagawa (2007), *A Machine Learning Approach for Indonesian Question Answering System*, disebarkan lewat IndoNLU. Lisensi repo IndoNLU adalah Apache 2.0, sedangkan [SEACrowd](https://github.com/SEACrowd/seacrowd-datahub/blob/master/seacrowd/sea_datasets/facqa/facqa.py) mencatat FacQA sebagai CC BY-SA 4.0. Datanya diunduh saat program berjalan dan tidak disimpan di repo ini

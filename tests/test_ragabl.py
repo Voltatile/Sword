@@ -1,4 +1,5 @@
 import csv
+import gzip
 import json
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import pytest
 
 from ragabl import basisdata, cari, data, embedding, host, jawab, kontainer, laju, lingkungan, mesin, metrik, ollama, peluncur, penilaian, ringkas
 from ragabl.kontainer import urai_ram
-from ragabl.util import AKAR, Galat, baca_jsonl, tulis_json, tulis_jsonl, urutan_putaran
+from ragabl.util import AKAR, Galat, baca_jsonl, sidik, tulis_json, tulis_jsonl, urutan_putaran
 
 
 def test_pecah_menutup_semua_kata():
@@ -86,6 +87,100 @@ def test_pertanyaan_dari_train():
     assert {q["qid"] for q in tanya} == {"q0", "q1", "q2", "q3"}
     q0 = next(q for q in tanya if q["qid"] == "q0")
     assert q0["jawaban"] == ["Budi0", "disebut di sini"] and len(q0["chunk_emas"]) == 2
+
+
+def _baris_facqa(tanya, bacaan, jawaban):
+    """Satu baris CSV FacQA: daftar kata dalam bentuk teks, dan label B/I di kata-kata jawabannya."""
+    kata, label = bacaan.split(), []
+    for i, k in enumerate(kata):
+        awal = any(kata[i:i + len(j.split())] == j.split() for j in jawaban)
+        lanjut = any(kata[a:a + len(j.split())] == j.split() for j in jawaban for a in range(max(0, i - len(j.split()) + 1), i))
+        label.append("B" if awal else "I" if lanjut else "O")
+    return {"question": str(tanya.split()), "passage": str(kata), "seq_label": str(label)}
+
+
+def test_rangkai_kata_facqa():
+    assert data.rangkai("Jakarta , Kompas - Menteri ( 31/8 ) berkata , \" Ya . \"".split()) == (
+        'Jakarta, Kompas - Menteri (31/8) berkata, "Ya."')
+    assert data.rangkai("Konferensi ke - 7 tahun 1988 - 1998 naik 16,4 persen ?".split()) == (
+        "Konferensi ke-7 tahun 1988-1998 naik 16,4 persen?")
+
+
+def test_facqa_membuang_soal_menurut_aturan():
+    bacaan = "Rektor Budi ( 50 ) dilantik di Bogor , kata Sari ."
+    b = data.facqa([
+        _baris_facqa("Di mana Budi dilantik ?", bacaan, ["Bogor"]),
+        _baris_facqa("Siapa rektor sekarang ?", bacaan, ["Budi"]),
+        _baris_facqa("Siapa saja yang disebut ?", bacaan, ["Budi", "Sari"]),
+    ], "train")
+    assert b[0] == {"id": "train-0", "question_text": "Di mana Budi dilantik?", "document_title": "",
+                    "passage_text": "Rektor Budi (50) dilantik di Bogor, kata Sari.", "answers": [{"text": "Bogor"}]}
+    # Soal yang dibuang tidak punya jawaban, tetapi bacaannya tetap dipakai sebagai pengecoh.
+    assert [x["answers"] for x in b[1:]] == [[], []] and b[1]["passage_text"] == b[0]["passage_text"]
+
+
+@pytest.mark.parametrize("tanya, jawaban, relatif", [
+    ("Siapa presiden Mesir sekarang?", "Hosni Mubarak", True),
+    ("Di mana pertemuan G-8 terakhir?", "Gleneagles", True),
+    ("Berapa korban topan Katrina Agustus lalu?", "1.200", True),
+    ("Tahun berapa kasus itu terjadi?", "Tahun lalu", True),
+    # Tahunnya disebut, jadi jawabannya tetap berlaku kapan pun ditanyakan.
+    ("Di mana topan Katrina melanda Agustus 2005 lalu?", "New Orleans", False),
+    ("Siapa Direktur Lalu Lintas Polda Metro Jaya?", "Djoko", False),
+    ("Apa film yang masuk nominasi FFI 2005?", "Detik Terakhir", False),
+])
+def test_waktu_relatif(tanya, jawaban, relatif):
+    assert data.waktu_relatif(tanya, jawaban) is relatif
+
+
+def test_kunci_data_facqa_ikut_versi_aturan(tmp_path, monkeypatch):
+    c = {"seed": 1, "data": ATUR, "dir_data": tmp_path}
+    f = {**c, "data": {**ATUR, "dataset": "facqa"}}
+    lama, lama_f = data._dir(c), data._dir(f)
+    assert lama.name == sidik([1, ATUR])  # kunci config TyDiQA tidak boleh berubah
+    monkeypatch.setattr(data, "VERSI_FACQA", data.VERSI_FACQA + 1)
+    assert data._dir(c) == lama and data._dir(f) != lama_f
+
+
+def test_passage_facqa_yang_sama_disatukan():
+    b = data.satukan_passage(data.facqa([
+        _baris_facqa("Berapa produksinya ?", "Produksi PT A mencapai 3 , 6 juta ton .", ["3 , 6 juta ton"]),
+        _baris_facqa("Apa yang diproduksi 3,6 juta ton ?", "Produksi PT A mencapai 3,6 juta ton .", ["PT A"]),
+        _baris_facqa("Berapa produksi PT B ?", "Produksi PT B mencapai 3,6 juta ton .", ["3,6 juta ton"]),
+    ], "train"))
+    # Bacaan yang hanya beda spasi menjadi satu, dan jawabannya mengikuti tulisan di bacaan itu.
+    assert [x["passage_text"] for x in b] == ["Produksi PT A mencapai 3,6 juta ton."] * 2 + ["Produksi PT B mencapai 3,6 juta ton."]
+    assert [x["answers"][0]["text"] for x in b] == ["3,6 juta ton", "PT A", "3,6 juta ton"]
+
+
+def test_susun_facqa(tmp_path, monkeypatch):
+    baris = [_baris_facqa(f"Siapa tokoh {i} ?", f"Tokoh nomor {i} bernama Budi{i} , kata Kompas .", [f"Budi{i}"]) for i in range(6)]
+    baris.append(_baris_facqa("Siapa tokoh sekarang ?", "Tokoh baru bernama Tono .", ["Tono"]))
+
+    def unduh(url, tujuan):
+        tujuan.parent.mkdir(parents=True, exist_ok=True)
+        if tujuan.name.endswith(".gz"):
+            with gzip.open(tujuan, "wt", encoding="utf-8") as f:
+                f.writelines(json.dumps(m) + "\n" for m in _sumber()[1])
+        else:
+            bagian = {"train": baris[:4], "valid": baris[4:5], "test": baris[5:]}[tujuan.stem.split("-")[-1]]
+            with open(tujuan, "w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, ["question", "passage", "seq_label"])
+                w.writeheader()
+                w.writerows(bagian)
+        return tujuan
+    monkeypatch.setattr(data, "_unduh", unduh)
+    atur = {"dataset": "facqa", "jumlah_pertanyaan": 6, "ukuran_korpus": 20, "berkas_miracl": [0],
+            "maks_kata_per_chunk": 200, "tumpang_tindih_kata": 40}
+    c = {"seed": 1, "data": atur, "dir_data": tmp_path}
+    data.jalankan(c)
+    korpus, tanya = data.muat(c)
+    teks = {x["id"]: x["teks"] for x in korpus}
+    assert len(korpus) == 20 and sum(i.startswith("facqa-") for i in teks) == 7
+    assert {q["qid"] for q in tanya} == {"train-0", "train-1", "train-2", "train-3", "valid-0", "test-0"}
+    assert all(q["jawaban"][0] in teks[q["chunk_emas"][0]] for q in tanya)
+    with pytest.raises(Galat, match="dataset"):
+        data.jalankan({**c, "data": {**atur, "dataset": "lain"}})
 
 
 def test_instruksi_sama():
